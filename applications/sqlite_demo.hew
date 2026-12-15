@@ -1,0 +1,104 @@
+// sqlite_demo.hew — an in-memory SQLite database behind an actor
+//
+// `hew.db.sqlite` keeps each connection inside an actor: `spawn` opens it,
+// every statement is a call to the actor, and `stop` closes it. This program
+// creates a table, inserts rows with bound parameters, queries them back and
+// shows a rejected statement arriving as an ordinary error.
+//
+// Hew features on show:
+//   - a `receive fn ... fails SqliteError` call yields a `Result` whose error
+//     is an `ActorError`; one `From` impl folds it into the program's own
+//     `DbError`, so every database call is a single `?`
+//   - bound `Param` values (text, integers, NULL) instead of spliced SQL
+//   - a `match` over `CellValue` to read NULL and text cells
+//   - closing the connection whether or not the work succeeded
+//
+// Output:
+//   3 users aged 18 or over (id, name, age, email)
+//     1 | Alice | 34 | alice@example.com
+//     2 | Bob | 27 | NULL
+//     3 | Chandra | 41 | chandra@example.com
+//   2 users aged 30 or over (id, name, age, email)
+//     1 | Alice | 34 | alice@example.com
+//     3 | Chandra | 41 | chandra@example.com
+//   expected failure: SQLite: SQLite execute failed: no such table: missing_table
+//   done
+//
+// `hew.db.sqlite` is an ecosystem package. Bootstrap prepares its workspace:
+//   make build/applications/sqlite_demo
+//   ./build/applications/sqlite_demo
+import hew.db.sqlite;
+
+import hew.db.sql.{CellValue, Param};
+
+import std.encoding.utf8;
+
+enum DbError {
+    Rejected(string);
+    NoReply;
+}
+
+impl Display for DbError {
+    fn fmt(self) -> string {
+        match self {
+            .Rejected(message) => f"SQLite: {message}",
+            .NoReply => "the database actor stopped before replying",
+        }
+    }
+}
+
+impl Error for DbError {}
+
+impl From<ActorError<sqlite.SqliteError>> for DbError {
+    fn from(value: ActorError<sqlite.SqliteError>) -> DbError {
+        match value {
+            ActorError.Failed(error) => DbError.Rejected(sqlite.error_message(error)),
+            _ => DbError.NoReply,
+        }
+    }
+}
+
+// SQLite hands back every cell as text bytes, or NULL.
+fn cell_text(value: CellValue) -> string {
+    match value {
+        .Text(raw) => utf8.decode_lossy(raw),
+        .Null => "NULL",
+    }
+}
+
+fn add_user(db: sqlite.Db, name: string, age: i64, email: Param) fails DbError {
+    db.execute_params("INSERT INTO users (name, age, email) VALUES (?, ?, ?)", [Param.Text(name), Param.Int(age), email])?;
+}
+
+fn print_users(db: sqlite.Db, min_age: i64) fails DbError {
+    let result = db.query_params("SELECT id, name, age, email FROM users WHERE age >= ? ORDER BY id", [Param.Int(min_age)])?;
+    println(f"{result.rows.len()} users aged {min_age} or over ({result.columns.join(", ")})");
+    for row in result.rows {
+        println(f"  {row.values.map(|cell| cell_text(cell)).join(" | ")}");
+    }
+}
+
+fn insert_into_missing_table(db: sqlite.Db) fails DbError {
+    db.execute("INSERT INTO missing_table VALUES (1)")?;
+}
+
+fn demo(db: sqlite.Db) fails DbError {
+    db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, age INTEGER NOT NULL, email TEXT)")?;
+    add_user(db, "Alice", 34, Param.Text("alice@example.com"))?;
+    add_user(db, "Bob", 27, Param.Null)?;
+    add_user(db, "Chandra", 41, Param.Text("chandra@example.com"))?;
+    print_users(db, 18)?;
+    print_users(db, 30)?;
+    insert_into_missing_table(db) handle e {
+        println(f"expected failure: {e}");
+    };
+}
+
+fn main() fails DbError {
+    let db = spawn sqlite.Db { path: ":memory:" };
+    let outcome = demo(db);
+    stop(db);
+    stopped(db);
+    outcome?;
+    println("done");
+}

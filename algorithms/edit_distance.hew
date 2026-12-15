@@ -1,0 +1,239 @@
+// edit_distance.hew — Edit distance, spelling suggestions and a line diff
+//
+// Two classic dynamic-programming tables over a pair of sequences:
+//   - Levenshtein distance: the fewest single-item insertions, deletions and
+//     substitutions that turn one sequence into another. It measures how far
+//     apart two words are and powers "did you mean?" suggestions.
+//   - Longest common subsequence: the most items both sequences keep in order.
+//     Everything outside it was removed or added, which is exactly what `diff`
+//     prints for two versions of a file.
+//
+// Both tables are filled bottom-up from the ends of the sequences, so
+// `table[i][j]` answers the question for the suffixes `a[i..]` and `b[j..]`.
+// Walking forward from `table[0][0]`, always taking a step that keeps the
+// optimum, then spells out the edits in reading order. Both algorithms take
+// O(n·m) time and space.
+//
+// The code is generic over `T: Eq`, so the same functions compare words as
+// vectors of characters and files as vectors of lines.
+//
+// Hew features: generic functions and a generic enum (`Edit<T>`), 2-D tables
+//   built with repeat literals, `match` on a comparison to pick a cell's
+//   value, `Option` for "no close match", `if let` to filter one variant, and
+//   `for` over reversed ranges.
+// Run: hew run algorithms/edit_distance.hew
+// Output: three word distances with their edit scripts, suggestions for four
+//   mistyped commands, then a diff of two versions of a short config file in
+//   `diff` style (`-` removed, `+` added).
+// Tests: hew test tests/edit_distance_test.hew
+
+import std.iter;
+
+import std.math;
+
+// One step of an edit script that turns `a` into `b`.
+pub enum Edit<T> {
+    Keep(T);
+    Substitute(T, T);
+    Delete(T);
+    Insert(T);
+}
+
+// --- Levenshtein distance ---
+
+// `cost[i][j]` is the fewest edits that turn `a[i..]` into `b[j..]`. Turning
+// a suffix into nothing takes one deletion per item, and nothing into a
+// suffix one insertion per item; every other cell takes the cheapest of
+// deleting `a[i]`, inserting `b[j]`, or keeping or substituting both.
+fn edit_costs<T: Eq>(a: Vec<T>, b: Vec<T>) -> Vec<Vec<i64>> {
+    let n = a.len();
+    let m = b.len();
+    var cost = [[0; m + 1]; n + 1];
+    for i in 0..=n {
+        cost[i][m] = n - i;
+    }
+    for j in 0..=m {
+        cost[n][j] = m - j;
+    }
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            let pair = match a[i] == b[j] {
+                true => cost[i + 1][j + 1],
+                false => cost[i + 1][j + 1] + 1,
+            };
+            cost[i][j] = math.min(pair, math.min(cost[i + 1][j], cost[i][j + 1]) + 1);
+        }
+    }
+    cost
+}
+
+pub fn levenshtein<T: Eq>(a: Vec<T>, b: Vec<T>) -> i64 {
+    edit_costs(a, b)[0][0]
+}
+
+pub fn edit_distance(a: string, b: string) -> i64 {
+    levenshtein(iter.collect(a.iter()), iter.collect(b.iter()))
+}
+
+// One cheapest way to turn `a` into `b`. Where several edits tie, a match or
+// substitution wins over a deletion, and a deletion over an insertion.
+pub fn edit_script<T: Eq + Clone>(a: Vec<T>, b: Vec<T>) -> Vec<Edit<T>> {
+    let cost = edit_costs(a, b);
+    var edits: Vec<Edit<T>> = [];
+    var i = 0;
+    var j = 0;
+    while i < a.len() || j < b.len() {
+        let here = cost[i][j];
+        if i < a.len() && j < b.len() && a[i] == b[j] && here == cost[i + 1][j + 1] {
+            edits.push(.Keep(a[i]));
+            i += 1;
+            j += 1;
+        } else if i < a.len() && j < b.len() && here == cost[i + 1][j + 1] + 1 {
+            edits.push(.Substitute(a[i], b[j]));
+            i += 1;
+            j += 1;
+        } else if i < a.len() && here == cost[i + 1][j] + 1 {
+            edits.push(.Delete(a[i]));
+            i += 1;
+        } else {
+            edits.push(.Insert(b[j]));
+            j += 1;
+        }
+    }
+    edits
+}
+
+// The known word closest to `typed`, if one is within `max_edits`. The
+// earliest candidate wins a tie.
+pub fn suggest(typed: string, known: Vec<string>, max_edits: i64) -> Option<string> {
+    var best: Option<(string, i64)> = .None;
+    for word in known {
+        let distance = edit_distance(typed, word);
+        let closer = match best {
+            .Some((_, best_distance)) => distance < best_distance,
+            .None => distance <= max_edits,
+        };
+        if closer {
+            best = .Some((word, distance));
+        }
+    }
+    best.map(|pick| pick.0)
+}
+
+// --- Longest common subsequence: a line diff ---
+
+// `kept[i][j]` is the length of the longest common subsequence of `a[i..]`
+// and `b[j..]`.
+fn common_lengths<T: Eq>(a: Vec<T>, b: Vec<T>) -> Vec<Vec<i64>> {
+    let n = a.len();
+    let m = b.len();
+    var kept = [[0; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            kept[i][j] = match a[i] == b[j] {
+                true => kept[i + 1][j + 1] + 1,
+                false => math.max(kept[i + 1][j], kept[i][j + 1]),
+            };
+        }
+    }
+    kept
+}
+
+pub fn longest_common_subsequence<T: Eq + Clone>(a: Vec<T>, b: Vec<T>) -> Vec<T> {
+    var common: Vec<T> = [];
+    for edit in diff(a, b) {
+        if let .Keep(item) = edit {
+            common.push(item);
+        }
+    }
+    common
+}
+
+// Keeps the longest common subsequence and deletes or inserts everything
+// else, deletions first, the way `diff` lists a changed block. The result
+// never contains `Substitute`.
+pub fn diff<T: Eq + Clone>(a: Vec<T>, b: Vec<T>) -> Vec<Edit<T>> {
+    let kept = common_lengths(a, b);
+    var edits: Vec<Edit<T>> = [];
+    var i = 0;
+    var j = 0;
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && a[i] == b[j] {
+            edits.push(.Keep(a[i]));
+            i += 1;
+            j += 1;
+        } else if i < a.len() && (j == b.len() || kept[i + 1][j] >= kept[i][j + 1]) {
+            edits.push(.Delete(a[i]));
+            i += 1;
+        } else {
+            edits.push(.Insert(b[j]));
+            j += 1;
+        }
+    }
+    edits
+}
+
+// --- Showing the results ---
+
+fn marked_up(edits: Vec<Edit<char>>) -> string {
+    var text = "";
+    for edit in edits {
+        text += match edit {
+            .Keep(c) => f"{c}",
+            .Substitute(from, to) => f"[{from}→{to}]",
+            .Delete(c) => f"[-{c}]",
+            .Insert(c) => f"[+{c}]",
+        };
+    }
+    text
+}
+
+fn diff_line(edit: Edit<string>) -> string {
+    match edit {
+        .Keep(line) => f"  {line}",
+        .Delete(line) => f"- {line}",
+        .Insert(line) => f"+ {line}",
+        .Substitute(old, new) => f"- {old}\n+ {new}",
+    }
+}
+
+fn main() {
+    println("Edit distance");
+    for (a, b) in [("kitten", "sitting"), ("flaw", "lawn"), ("café", "coffee")] {
+        let script = edit_script(iter.collect(a.iter()), iter.collect(b.iter()));
+        println(f"  {a} → {b}: {edit_distance(a, b)} edits, {marked_up(script)}");
+    }
+    println("");
+    println("Did you mean?");
+    let commands = ["commit", "push", "pull", "status", "stash", "branch"];
+    for typed in ["stauts", "comit", "psuh", "frobnicate"] {
+        let answer = suggest(typed, commands, 2) ?? "(no close command)";
+        println(f"  {typed}: {answer}");
+    }
+    println("");
+    let old_config = [
+        // a config file before an edit, one entry per line
+        "[server]",
+        "host = localhost",
+        "port = 8080",
+        "workers = 4",
+        "",
+        "[log]",
+        "level = info",
+    ];
+    let new_config = [
+        // and after it
+        "[server]",
+        "host = 0.0.0.0",
+        "port = 8080",
+        "",
+        "[log]",
+        "level = debug",
+        "file = app.log",
+    ];
+    let unchanged = longest_common_subsequence(old_config, new_config).len();
+    println(f"Line diff: {unchanged} of {old_config.len()} lines unchanged");
+    for edit in diff(old_config, new_config) {
+        println(diff_line(edit));
+    }
+}

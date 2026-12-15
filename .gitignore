@@ -1,0 +1,25 @@
+# `make` builds every example into build/.
+build/
+
+# Generated workspace sources, native build caches and Hew test run records.
+.hew/
+
+# Object files and LLVM IR from `hew build --emit-obj` / `--emit-llvm`.
+*.o
+*.ll
+
+# Images the examples write when run as `hew run ... > out.ppm`.
+*.ppm
+
+# Data the examples create or download at run time.
+applications/blog.db
+jobs.db
+jobs.db-shm
+jobs.db-wal
+microgpt/input.txt
+
+# Claude Code worktrees and settings.
+.claude/
+
+# macOS metadata
+.DS_Store

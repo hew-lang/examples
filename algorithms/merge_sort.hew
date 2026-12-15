@@ -1,0 +1,70 @@
+// merge_sort.hew — Stable merge sort, generic over the element type
+//
+// Split the vector in half with range slices, sort each half recursively,
+// then merge the two sorted runs. `merge_sort_by` takes the ordering as a
+// closure, so the same function sorts numbers, strings or records;
+// `merge_sort` is the shorthand for types that already have an order.
+//
+// Hew features: generic functions with `Ord` and `Clone` bounds,
+//   function-typed parameters, open-ended range slices (`v[a..]`), and
+//   spread literals (`[..a, ..b]`).
+// Run: hew run algorithms/merge_sort.hew
+// Tests: hew test tests/merge_sort_test.hew
+
+import std.sort;
+
+type Entry {
+    name: string;
+    year: i64;
+}
+
+// Merge two runs that are each already sorted by `less`. Taking from the
+// left run on ties keeps the sort stable.
+fn merge<T: Clone>(left: Vec<T>, right: Vec<T>, less: fn(T, T) -> bool) -> Vec<T> {
+    var merged: Vec<T> = [];
+    var i = 0;
+    var j = 0;
+    while i < left.len() && j < right.len() {
+        if less(right[j], left[i]) {
+            merged.push(right[j]);
+            j += 1;
+        } else {
+            merged.push(left[i]);
+            i += 1;
+        }
+    }
+    // At most one run has elements left, and they all belong at the end.
+    [..merged, ..left[i..], ..right[j..]]
+}
+
+// Sort `items` so that `less(a, b)` holds for each element placed before
+// another. Equal elements keep their input order. Returns a new vector.
+pub fn merge_sort_by<T: Clone>(items: Vec<T>, less: fn(T, T) -> bool) -> Vec<T> {
+    if items.len() <= 1 {
+        return items;
+    }
+    let mid = items.len() / 2;
+    merge(merge_sort_by(items[..mid], less), merge_sort_by(items[mid..], less), less)
+}
+
+pub fn merge_sort<T: Ord + Clone>(items: Vec<T>) -> Vec<T> {
+    merge_sort_by(items, |a: T, b: T| a < b)
+}
+
+fn main() {
+    let numbers = [38, 27, 43, 3, 9, 82, 10];
+    println(f"Input:   {numbers:?}");
+    println(f"Sorted:  {merge_sort(numbers):?}");
+    println(f"Largest first: {merge_sort_by(numbers, |a: i64, b: i64| a > b):?}");
+    let words = ["pear", "fig", "apple", "kiwi", "banana"];
+    println(f"Words:   {merge_sort(words):?}");
+    println(f"By length, ties in input order: {merge_sort_by(words, |a: string, b: string| a.len() < b.len()):?}");
+    let hopper = Entry { name: "Hopper", year: 1952 };
+    let lovelace = Entry { name: "Lovelace", year: 1843 };
+    let turing = Entry { name: "Turing", year: 1936 };
+    let entries = [hopper, lovelace, turing];
+    for entry in merge_sort_by(entries, |a: Entry, b: Entry| a.year < b.year) {
+        println(f"  {entry.year} {entry.name}");
+    }
+    assert(merge_sort(numbers) == sort.sort(numbers), "merge sort agrees with std.sort");
+}

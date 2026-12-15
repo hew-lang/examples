@@ -1,0 +1,66 @@
+// supervision_basics_test.hew — Tests for supervision/supervision-basics.hew:
+// what each strategy restarts after a crash, and which restart clauses bring
+// a child back after a clean stop.
+//
+// Run: hew test tests/supervision_basics_test.hew
+import std.failure;
+
+import "../supervision/supervision-basics.hew";
+
+#[test]
+fn one_for_one_restarts_only_the_crashed_child() {
+    let sup = spawn Independent;
+    ticks(sup.a, 3);
+    ticks(sup.b, 1);
+    let outcome = sup.a.crash();
+    restarted(sup.a);
+    match outcome {
+        .Err(.Trapped(info)) => {
+            assert(info.kind == failure.CrashKind.Fault);
+            assert(info.trap == .Some(failure.TrapKind.UserPanic));
+            assert(info.message == "a was told to crash");
+        }
+        _ => panic("expected the actor crash"),
+    }
+    assert(ticks(sup.a, 1) == 1);
+    assert(ticks(sup.b, 1) == 2);
+    stop(sup);
+    stopped(sup);
+}
+
+#[test]
+fn one_for_all_restarts_every_child() {
+    let sup = spawn Together;
+    ticks(sup.a, 1);
+    ticks(sup.b, 2);
+    let _ = sup.a.crash();
+    restarted(sup.a);
+    assert(ticks(sup.a, 1) == 1);
+    assert(ticks(sup.b, 1) == 1);
+    stop(sup);
+    stopped(sup);
+}
+
+#[test]
+fn transient_child_stays_down_after_a_clean_stop() {
+    let jobs = spawn Jobs;
+    let _ = jobs.task.crash();
+    restarted(jobs.task);
+    assert(ticks(jobs.task, 1) == 1);
+    jobs.task.finish().expect("task is running");
+    restarted(jobs.task);
+    assert(jobs.task.tick() == .Err(.Dead));
+    stop(jobs);
+    stopped(jobs);
+}
+
+#[test]
+fn permanent_child_comes_back_after_a_clean_stop() {
+    let jobs = spawn Jobs;
+    ticks(jobs.service, 2);
+    jobs.service.finish().expect("service is running");
+    restarted(jobs.service);
+    assert(ticks(jobs.service, 1) == 1);
+    stop(jobs);
+    stopped(jobs);
+}

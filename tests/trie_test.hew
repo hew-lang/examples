@@ -1,0 +1,41 @@
+// trie_test.hew — Tests for data-structures/trie.hew
+//
+// Run: hew test tests/trie_test.hew
+
+import "../data-structures/trie.hew";
+
+#[test]
+fn trie_completes_prefixes_in_order() {
+    let trie = Trie.from_words(["tea", "ten", "to", "inn", "tent"]);
+    assert(trie.complete("te") == ["tea", "ten", "tent"]);
+    assert(trie.complete("x").is_empty());
+    assert(trie.complete("") == ["inn", "tea", "ten", "tent", "to"]);
+    assert(trie.word_count() == 5);
+}
+
+#[test]
+fn trie_tells_words_from_prefixes() {
+    let trie = Trie.from_words(["naïve", "nap"]);
+    assert(trie.contains("naïve"));
+    assert(!trie.contains("na"));
+    assert(trie.has_prefix("naï"));
+    assert(!trie.has_prefix("naive"));
+}
+
+#[test]
+fn trie_shares_nodes_between_common_prefixes() {
+    let trie = Trie.from_words(["car", "cart", "care"]);
+    assert(trie.nodes.len() == 6);
+}
+
+#[test]
+fn trie_ignores_duplicate_words() {
+    let trie = Trie.from_words(["echo", "echo"]);
+    assert(trie.word_count() == 1);
+}
+
+#[test]
+fn common_prefix_stops_at_a_word_or_a_fork() {
+    assert(Trie.from_words(["flow", "flower", "flown"]).common_prefix() == "flow");
+    assert(Trie.from_words(["dog", "cat"]).common_prefix() == "");
+}

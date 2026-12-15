@@ -1,0 +1,94 @@
+// word_freq.hew — The most frequent words in a text
+//
+// Splits a text into words, counts them, and prints the most common ones
+// with a bar chart. Common short words ("the", "and", ...) are skipped.
+//
+// Hew features:
+//   - a `gen fn` that yields normalized words lazily, using `char` methods
+//     (`is_alphanumeric`, `to_lower`) and `push` to build each word
+//   - `HashMap<string, i64>` for counting: read with `get(...) ?? 0`, then
+//     write back with `insert`
+//   - `HashSet<string>` for a stop-word list
+//   - `sort.sort_by` with a comparison closure: highest count first, then
+//     alphabetical, so the output does not depend on HashMap order
+// Run:
+//   hew run applications/word_freq.hew                built-in sample text
+//   hew run applications/word_freq.hew -- file.txt
+// Output: the word totals, then the top eight words with a bar each
+// Tests:  hew test tests/word_freq_test.hew
+import std.fs;
+
+import std.iter;
+
+import std.os;
+
+import std.sort;
+
+import std.string;
+
+const TOP: i64 = 8;
+
+const SAMPLE: string = "Actors own their state. An actor handles one message at a time, so actor state needs no locks. When an actor crashes, its supervisor restarts it with fresh state, and the other actors keep running. Messages between actors are copied, so a sender keeps its own value. A machine models a protocol: each state accepts some events, and each event moves the machine to a new state. A generator yields values one at a time, and a failing function names its error in its signature.";
+
+// The words of `text` in lower case. A word is a run of letters and digits,
+// so "Actor," and "actor" count together, and "actor-oriented" is two words.
+pub gen fn words(text: string) -> string {
+    var current = "";
+    for c in text {
+        if c.is_alphanumeric() {
+            current.push(c.to_lower());
+        } else if !current.is_empty() {
+            yield current;
+            current = "";
+        }
+    }
+    if !current.is_empty() {
+        yield current;
+    }
+}
+
+fn stop_words() -> HashSet<string> {
+    var set: HashSet<string> = HashSet.new();
+    for w in ["a", "an", "and", "are", "as", "at", "each", "in", "is", "it", "its", "no", "of", "one", "own", "so", "some", "the", "their", "to", "when", "with"] {
+        set.insert(w);
+    }
+    set
+}
+
+pub type Tally {
+    // Every word in the text, common words included.
+    total: i64;
+    // The other words and their counts, most frequent first.
+    ranked: Vec<(string, i64)>;
+}
+
+pub fn tally(text: string) -> Tally {
+    let skip = stop_words();
+    var counts: HashMap<string, i64> = HashMap.new();
+    var total = 0;
+    for word in words(text) {
+        total += 1;
+        if !skip.contains(word) {
+            counts.insert(word, (counts.get(word) ?? 0) + 1);
+        }
+    }
+    var entries: Vec<(string, i64)> = [];
+    for (word, n) in counts {
+        entries.push((word, n));
+    }
+    let ranked = sort.sort_by(entries, |a, b| a.1 > b.1 || (a.1 == b.1 && a.0 < b.0));
+    Tally { total, ranked }
+}
+
+fn main() fails dyn Error {
+    let text = match os.args().get(1) {
+        .Some(path) => fs.read(path).context(f"reading {path}")?,
+        .None => SAMPLE,
+    };
+    let result = tally(text);
+    println(f"{result.total} words, {result.ranked.len()} distinct after skipping common words");
+    println("");
+    for (word, n) in iter.take(result.ranked.iter(), TOP) {
+        println(f"{word.pad_right(12, ' ')} {f"{n}".pad_left(2, ' ')} {"#".repeat(n)}");
+    }
+}

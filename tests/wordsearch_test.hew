@@ -1,0 +1,38 @@
+// wordsearch_test.hew — Tests for word placement in
+// applications/wordsearch.hew
+//
+// Run: hew test tests/wordsearch_test.hew
+import "../applications/wordsearch.hew";
+
+fn direction(name: string) -> Direction {
+    directions().iter().find(|d| d.name == name).expect(f"`{name}` is a direction")
+}
+
+#[test]
+fn a_placed_word_reads_along_its_direction() {
+    let grid = place(Grid.new(), Placement { word: "HEW", row: 4, col: 4, direction: direction("up-left") });
+    assert(grid.at(4, 4) == .Some('H'));
+    assert(grid.at(3, 3) == .Some('E'));
+    assert(grid.at(2, 2) == .Some('W'));
+}
+
+#[test]
+fn a_word_must_stay_on_the_grid() {
+    let grid = Grid.new();
+    assert(fits(grid, Placement { word: "ACTOR", row: 0, col: 10, direction: direction("across") }));
+    assert(!fits(grid, Placement { word: "ACTOR", row: 0, col: 11, direction: direction("across") }));
+    assert(!fits(grid, Placement { word: "ACTOR", row: 3, col: 3, direction: direction("up-left") }));
+}
+
+#[test]
+fn words_may_cross_on_a_shared_letter() {
+    let grid = place(Grid.new(), Placement { word: "ACTOR", row: 2, col: 0, direction: direction("across") });
+    // TRAIT runs down through the T of ACTOR.
+    assert(fits(grid, Placement { word: "TRAIT", row: 2, col: 2, direction: direction("down") }));
+}
+
+#[test]
+fn words_may_not_overwrite_a_different_letter() {
+    let grid = place(Grid.new(), Placement { word: "ACTOR", row: 2, col: 0, direction: direction("across") });
+    assert(!fits(grid, Placement { word: "SPAWN", row: 2, col: 2, direction: direction("down") }));
+}

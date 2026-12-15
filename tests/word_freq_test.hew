@@ -1,0 +1,34 @@
+// word_freq_test.hew — Tests for word splitting and ranking in
+// applications/word_freq.hew
+//
+// Run: hew test tests/word_freq_test.hew
+import "../applications/word_freq.hew";
+
+fn words_of(text: string) -> Vec<string> {
+    var out: Vec<string> = [];
+    for word in words(text) {
+        out.push(word);
+    }
+    out
+}
+
+#[test]
+fn words_are_runs_of_letters_and_digits_in_lower_case() {
+    assert(words_of("Actor, actor-oriented 42 Ünïcode!") == ["actor", "actor", "oriented", "42", "ünïcode"]);
+    assert(words_of("  ...  ").is_empty());
+}
+
+#[test]
+fn common_words_count_toward_the_total_only() {
+    let result = tally("The cat and the hat");
+    assert(result.total == 5);
+    assert(result.ranked.len() == 2);
+}
+
+#[test]
+fn ranking_is_by_count_then_alphabetical() {
+    let result = tally("pear apple fig apple pear apple");
+    assert(result.ranked == [("apple", 3), ("pear", 2), ("fig", 1)]);
+    let ties = tally("plum date kiwi");
+    assert(ties.ranked == [("date", 1), ("kiwi", 1), ("plum", 1)]);
+}

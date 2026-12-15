@@ -1,0 +1,31 @@
+// sierpinski.hew — Sierpinski triangle from a single bitwise test
+//
+// Row y of Pascal's triangle holds the binomial coefficients C(y, k). By
+// Lucas' theorem C(y, k) is odd exactly when `k` and `y - k` share no set
+// bits, that is when `k & (y - k) == 0`. Marking the odd entries draws the
+// Sierpinski triangle.
+//
+// Hew features: bitwise `&`, `match` on an integer, `repeat`, and
+//   `Vec<string>.join`.
+// Run: hew run algorithms/sierpinski.hew
+
+// A power of two, so the last row closes the largest triangle.
+const HEIGHT: i64 = 32;
+
+// Row `y`, indented so the triangle is centred.
+fn row(y: i64) -> string {
+    var cells: Vec<string> = [];
+    for k in 0..=y {
+        cells.push(match k & (y - k) {
+            0 => "*",
+            _ => " ",
+        });
+    }
+    " ".repeat(HEIGHT - 1 - y) + cells.join(" ")
+}
+
+fn main() {
+    for y in 0..HEIGHT {
+        println(row(y));
+    }
+}

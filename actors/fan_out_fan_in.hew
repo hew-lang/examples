@@ -1,0 +1,66 @@
+// fan_out_fan_in.hew — Scatter work across actors, gather the replies
+//
+// A tiny MapReduce word count. Each Mapper actor counts the words in its own
+// chunk of text; `main` fans the chunks out with one batch `fork` and fans the
+// partial counts back in with `await`, which yields the replies in the same
+// order the calls were written. The merge (the "reduce") runs in `main`.
+//
+// The mappers run concurrently, but nothing here depends on timing: each
+// reply comes back to the call that asked for it, so the output is the same
+// on every run.
+//
+// Hew features: batch `fork` over actor calls, per-reply `Result` handling,
+// `HashMap` merging, `sort.sort` over keys.
+//
+// Run: hew run actors/fan_out_fan_in.hew
+//
+// Output: each mapper's distinct-word count, then the merged counts.
+//
+// Tests: hew test tests/fan_out_fan_in_test.hew
+import std.sort;
+
+pub actor Mapper {
+    receive fn count_words(text: string) -> HashMap<string, i64> {
+        var counts: HashMap<string, i64> = HashMap.new();
+        for word in text.to_lower().split(" ").filter(|w| !w.is_empty()) {
+            counts.insert(word, (counts.get(word) ?? 0) + 1);
+        }
+        counts
+    }
+}
+
+pub fn merge(var total: HashMap<string, i64>, partial: HashMap<string, i64>) -> HashMap<string, i64> {
+    for (word, n) in partial {
+        total.insert(word, (total.get(word) ?? 0) + n);
+    }
+    total
+}
+
+fn main() {
+    let a = spawn Mapper;
+    let b = spawn Mapper;
+    let c = spawn Mapper;
+    // Fan out: the three calls start together, and `await` collects their
+    // results as a Vec in call order.
+    let first = "The actor owns the state";
+    let second = "the supervisor restarts the actor";
+    let third = "a message reaches the actor";
+    let partials = await fork [a.count_words(first), b.count_words(second), c.count_words(third)];
+    // Fan in: merge every partial count. A mapper that failed is reported and
+    // skipped rather than losing the whole job.
+    var totals: HashMap<string, i64> = HashMap.new();
+    for (i, partial) in partials.iter().enumerate() {
+        match partial {
+            .Ok(counts) => {
+                println(f"mapper {i + 1}: {counts.len()} distinct words");
+                totals = merge(totals, counts);
+            }
+            .Err(error) => println(f"mapper {i + 1} failed: {error}"),
+        }
+    }
+    // HashMap iteration order is unspecified, so sort the keys before printing.
+    println("word counts:");
+    for word in sort.sort(totals.keys()) {
+        println(f"  {word}: {totals[word]}");
+    }
+}

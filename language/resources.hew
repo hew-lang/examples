@@ -1,0 +1,105 @@
+// resources.hew — Deterministic cleanup with `#[resource]`, `#[linear]` and `defer`
+//
+// Cleanup in Hew is tied to scope, not to a garbage collector.
+//
+// Hew features:
+//   - `#[resource]`: the compiler calls `close(consume self)` when the value
+//     goes out of scope, in reverse order of creation; `close()` early is fine
+//   - `#[linear]`: every normal exit must commit or roll back the transaction.
+//   - `#[on(abandon)]`: a fault or cancellation calls the marked rollback
+//     method if the transaction is still live.
+//   - `defer`: run a statement when the enclosing block exits, last-in first-out
+//   - cleanup still runs when a function leaves early through `return error`
+// Run:    hew run language/resources.hew
+#[resource]
+type Connection {
+    name: string;
+}
+
+impl Connection {
+    fn close(consume self) {
+        println(f"    close connection {self.name}");
+    }
+}
+
+fn connect(name: string) -> Connection {
+    println(f"    open connection {name}");
+    Connection { name }
+}
+
+#[linear]
+type Transaction {
+    id: i64;
+}
+
+impl Transaction {
+    fn commit(consume self) {
+        println(f"    commit transaction {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"    roll back transaction {self.id}");
+    }
+}
+
+const TRANSFER_LIMIT: i64 = 100;
+
+enum TransferError {
+    OverLimit { amount: i64; limit: i64; }
+}
+
+impl Display for TransferError {
+    fn fmt(self) -> string {
+        match self {
+            .OverLimit { amount, limit } => f"amount {amount} exceeds the limit of {limit}",
+        }
+    }
+}
+
+impl Error for TransferError {}
+
+fn transfer(id: i64, amount: i64) fails TransferError {
+    let db = connect("ledger");
+    defer println("    (transfer finished)");
+    let tx = Transaction { id };
+    if amount > TRANSFER_LIMIT {
+        // Every path must consume `tx`; delete this rollback and the
+        // program no longer compiles.
+        tx.rollback();
+        return error .OverLimit { amount, limit: TRANSFER_LIMIT };
+    }
+    println(f"    move {amount} using {db.name}");
+    tx.commit();
+}
+
+fn main() {
+    println("Scope exit closes resources in reverse order:");
+    {
+        let primary = connect("primary");
+        let replica = connect("replica");
+        println(f"    working with {primary.name} and {replica.name}");
+    };
+    println("");
+    println("Closing early:");
+    {
+        let cache = connect("cache");
+        cache.close();
+        println("    cache already closed; nothing left to clean up");
+    };
+    println("");
+    println("defer runs last-in, first-out:");
+    {
+        defer println("    deferred 1");
+        defer println("    deferred 2");
+        println("    body");
+    };
+    println("");
+    println("A successful and a failing transfer:");
+    transfer(1, 40) handle e {
+        println(f"    failed: {e}");
+    };
+    transfer(2, 500) handle e {
+        println(f"    failed: {e}");
+    };
+}

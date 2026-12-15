@@ -1,0 +1,60 @@
+// regex.hew — Regular expressions with std.text.regex and `re"..."` patterns
+//
+// Patterns describe text by shape: classify tokens, pull out named fields
+// and rewrite matches. A compiled `Pattern` is a resource, released
+// automatically at scope exit.
+//
+// Hew features:
+//   - `re"..."` literals as `match` arms: each pattern compiles once
+//   - `regex.new(pattern)` returning a reusable `Pattern` or a typed error
+//   - `.is_match`, `.find_all`, `.replace` and named captures
+//   - `capture_named` returning `Option<string>`
+//   - `find_all_submatch` for every match's capture groups
+// Run:    hew run language/regex.hew
+import std.string;
+
+import std.text.regex;
+
+fn classify(token: string) -> string {
+    match token {
+        re"^[0-9]+$" => "integer",
+        re"^[0-9]+\.[0-9]+$" => "decimal",
+        re"^[A-Za-z_][A-Za-z0-9_]*$" => "identifier",
+        re"^[-+*/=<>!]+$" => "operator",
+        _ => "unknown",
+    }
+}
+
+fn main() {
+    println("Classifying tokens with re\"...\" arms:");
+    for token in ["42", "3.14", "user_id", "<=", "#!"] {
+        println(f"  {token.pad_right(8, ' ')} {classify(token)}");
+    }
+    println("");
+    println("Validating with a compiled pattern:");
+    let email = regex.new("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$").expect("valid example pattern");
+    for address in ["ada@example.com", "not-an-email", "x@y.z"] {
+        let verdict = if email.is_match(address) { "valid" } else { "invalid" };
+        println(f"  {address.pad_right(16, ' ')} {verdict}");
+    }
+    println("");
+    println("Searching and replacing:");
+    let log = "GET /users 200 12ms; POST /login 401 3ms; GET /health 200 1ms";
+    let status = regex.new("\\b[1-5][0-9]{2}\\b").expect("valid example pattern");
+    println(f"  status codes: {status.find_all(log):?}");
+    let timing = regex.new("[0-9]+ms").expect("valid example pattern");
+    println(f"  redacted: {timing.replace(log, "?ms")}");
+    println("");
+    println("Capture groups:");
+    let request = regex.new("(?P<method>[A-Z]+) (?P<path>/[a-z]*) (?P<code>[0-9]{3})").expect("valid example pattern");
+    if let .Some(path) = request.capture_named(log, "path") {
+        println(f"  first path: {path}");
+    }
+    let rows = request.find_all_submatch(log);
+    for i in 0..rows.len() {
+        let method = rows.group(i, 1) ?? "?";
+        let path = rows.group(i, 2) ?? "?";
+        let code = rows.group(i, 3) ?? "?";
+        println(f"  {method.pad_right(5, ' ')} {path.pad_right(8, ' ')} -> {code}");
+    }
+}

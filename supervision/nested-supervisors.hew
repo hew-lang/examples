@@ -1,0 +1,110 @@
+// nested-supervisors.hew — A supervision tree and escalation
+//
+// A supervisor can be the child of another supervisor. Each level handles
+// what it can within its own restart budget and passes the rest upward:
+//
+//                     App (one_for_one, 3 within 60s)
+//                    /                  \
+//        Workers (1 within 60s)      Storage
+//          /         \                  |
+//       w1             w2             cache
+//
+// 1. w1 crashes once: Workers restarts just w1. Nothing else notices.
+// 2. w1 crashes again: that would be Workers' second restart in its window,
+//    so Workers gives up and escalates. App restarts the whole Workers
+//    subtree, so w2 starts over too, while the cache in its separate subtree
+//    keeps its state.
+//
+// `app.workers.w1` reaches a leaf through the tree and always resolves the
+// current incarnation, even after its parent supervisor was replaced.
+//
+// Hew features: supervisors as children of supervisors, `intensity`
+// budgets and escalation, `#[on(start)]`, role paths (`app.workers.w1`),
+// `restarted`.
+//
+// Run: hew run supervision/nested-supervisors.hew
+//
+// Output: each actor's start line, the items each one has seen after every
+// step, and which actors start again after each crash. The runtime also logs
+// each crash on stderr.
+
+actor Worker {
+    let id: i64;
+    var processed: i64 = 0;
+
+    #[on(start)]
+    fn started() {
+        println(f"  [w{id}] started");
+    }
+
+    receive fn process() -> i64 {
+        processed += 1;
+        processed
+    }
+
+    receive fn fail() {
+        panic(f"w{id} failed");
+    }
+}
+
+actor Cache {
+    var entries: i64 = 0;
+
+    #[on(start)]
+    fn started() {
+        println("  [cache] started");
+    }
+
+    receive fn store() -> i64 {
+        entries += 1;
+        entries
+    }
+}
+
+supervisor Workers {
+    strategy: one_for_one;
+    intensity: 1 within 60s;
+
+    child w1: Worker { id: 1 };
+    child w2: Worker { id: 2 };
+}
+
+supervisor Storage {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+
+    child cache: Cache;
+}
+
+supervisor App {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+
+    child workers: Workers;
+    child storage: Storage;
+}
+
+fn status(app: App) {
+    let w1 = app.workers.w1.process().expect("w1 is running");
+    let w2 = app.workers.w2.process().expect("w2 is running");
+    let cache = app.storage.cache.store().expect("cache is running");
+    println(f"  items seen: w1={w1} w2={w2} cache={cache}");
+}
+
+fn main() {
+    println("starting the tree:");
+    let app = spawn App;
+    status(app);
+    status(app);
+    println("w1 crashes (Workers restarts it):");
+    let _ = app.workers.w1.fail();
+    restarted(app.workers.w1);
+    status(app);
+    println("w1 crashes again (Workers is over budget and escalates):");
+    let _ = app.workers.w1.fail();
+    // The escalated crash belongs to the Workers role, so wait on that one.
+    restarted(app.workers);
+    status(app);
+    stop(app);
+    stopped(app);
+}

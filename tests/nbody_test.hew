@@ -1,0 +1,57 @@
+// nbody_test.hew — Tests for algorithms/nbody.hew
+//
+// Run: hew test tests/nbody_test.hew
+
+import std.math;
+
+import "../algorithms/nbody.hew";
+
+fn momentum(sim: Simulation) -> Vec3 {
+    var total = Vec3.zero();
+    for body in sim.bodies {
+        total = total.plus(body.vel.scaled(body.mass));
+    }
+    total
+}
+
+fn length(v: Vec3) -> f64 {
+    math.sqrt(v.dot(v))
+}
+
+#[test]
+fn energy_drifts_less_than_a_thousandth_over_a_year() {
+    var sim = Simulation.new(inner_solar_system());
+    let start = sim.energy();
+    for _ in 0..365 {
+        sim.step();
+    }
+    assert(math.abs((sim.energy() - start) / start) < 0.001);
+}
+
+// Every pull is applied to both bodies of a pair in equal and opposite
+// measure, so the system's total momentum never changes.
+#[test]
+fn total_momentum_is_conserved() {
+    var sim = Simulation.new(inner_solar_system());
+    let start = momentum(sim);
+    for _ in 0..100 {
+        sim.step();
+    }
+    let change = length(momentum(sim).minus(start));
+    assert(change < 1.0e-9 * length(start));
+}
+
+// Two equal masses at rest fall straight towards each other, at the same
+// speed.
+#[test]
+fn equal_masses_fall_together_symmetrically() {
+    let left = Body { name: "left", mass: 1.0e24, pos: Vec3 { x: -1.0e9, y: 0.0, z: 0.0 }, vel: Vec3.zero() };
+    let right = Body { ..left, name: "right", pos: Vec3 { x: 1.0e9, y: 0.0, z: 0.0 } };
+    var sim = Simulation.new([left, right]);
+    sim.step();
+    let a = sim.bodies[0];
+    let b = sim.bodies[1];
+    assert(a.vel.x > 0.0 && b.vel.x < 0.0);
+    assert(math.abs(a.vel.x + b.vel.x) < 1.0e-9 * a.vel.x);
+    assert(a.vel.y == 0.0 && a.pos.y == 0.0);
+}

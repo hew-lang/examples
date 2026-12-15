@@ -1,0 +1,61 @@
+// job_runner_test.hew — Tests for the retry decision in
+// applications/job_runner.hew
+//
+// Run: hew test tests/job_runner_test.hew
+import "../applications/job_runner.hew";
+
+actor CrashingWorker {
+    receive fn run() -> i64 fails WorkError {
+        panic("retryable crash");
+    }
+}
+
+supervisor CrashRecovery {
+    strategy: one_for_one;
+    child worker: CrashingWorker;
+}
+
+#[test]
+fn a_reply_finishes_the_job() {
+    assert(decide(2, .Ok(7)) == Status.Done { value: 7, attempts: 2 });
+}
+
+#[test]
+fn transient_errors_retry_until_the_limit() {
+    let busy: Result<i64, ActorError<WorkError>> = .Err(.Failed(.Transient("busy")));
+    assert(decide(1, busy) == Status.Waiting { attempts: 1 });
+    assert(decide(MAX_ATTEMPTS, busy) == Status.Failed { reason: "busy", attempts: MAX_ATTEMPTS });
+}
+
+#[test]
+fn permanent_errors_fail_at_once() {
+    assert(decide(1, .Err(.Failed(.Permanent("bad")))) == Status.Failed { reason: "bad", attempts: 1 });
+}
+
+#[test]
+fn a_crash_retries_on_the_replacement() {
+    let recovery = spawn CrashRecovery;
+    let reply = recovery.worker.run();
+    restarted(recovery.worker);
+    assert(decide(1, reply) == Status.Waiting { attempts: 1 });
+    stop(recovery);
+    stopped(recovery);
+}
+
+#[test]
+fn a_dead_worker_fails_the_job() {
+    let failed = match decide(1, .Err(.Dead)) {
+        .Failed { attempts, .. } => attempts == 1,
+        _ => false,
+    };
+    assert(failed, "a dead worker is not retried");
+}
+
+#[test]
+fn a_batch_takes_waiting_jobs_in_order() {
+    let jobs = [Status.Done { value: 1, attempts: 1 }, Status.Waiting { attempts: 0 }, Status.Waiting { attempts: 2 }, Status.Waiting { attempts: 1 }];
+    let batch = next_batch(jobs, 2);
+    assert(batch.len() == 2);
+    assert(batch[0].job == 1 && batch[0].attempt == 1);
+    assert(batch[1].job == 2 && batch[1].attempt == 3);
+}

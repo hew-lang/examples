@@ -1,0 +1,64 @@
+// union_find_test.hew — Tests for data-structures/union_find.hew
+//
+// Run: hew test tests/union_find_test.hew
+
+import "../data-structures/union_find.hew";
+
+#[test]
+fn union_merges_groups_once() {
+    var sets = DisjointSets.new(5);
+    assert(sets.union(0, 1));
+    assert(sets.union(1, 2));
+    assert(!sets.union(0, 2));
+    assert(sets.groups == 3);
+    assert(sets.connected(0, 2));
+    assert(!sets.connected(0, 3));
+    assert(sets.group_size(2) == 3);
+    assert(sets.group_size(4) == 1);
+}
+
+#[test]
+fn find_compresses_the_path_to_the_root() {
+    var sets = DisjointSets.new(4);
+    sets.union(0, 1);
+    sets.union(2, 3);
+    sets.union(0, 2);
+    assert(sets.parent[3] == 2, "3 hangs two steps below the root");
+    let root = sets.find(3);
+    for item in 0..4 {
+        assert(sets.find(item) == root);
+        assert(sets.parent[item] == root);
+    }
+}
+
+#[test]
+fn kruskal_keeps_cheapest_tree() {
+    let cables = [
+        // a-b is the one cable that would close a loop
+        Cable { from: "a", to: "b", cost: 4 },
+        Cable { from: "b", to: "c", cost: 1 },
+        Cable { from: "a", to: "c", cost: 2 },
+        Cable { from: "c", to: "d", cost: 7 },
+    ];
+    let network = spanning_cables(cables);
+    assert(network.len() == 3);
+    assert(network.reduce(|total, cable| total + cable.cost, 0) == 10);
+}
+
+#[test]
+fn kruskal_leaves_a_forest_when_towns_cannot_all_join() {
+    let cables = [
+        // two groups that no cable joins
+        Cable { from: "a", to: "b", cost: 3 },
+        Cable { from: "x", to: "y", cost: 1 },
+        Cable { from: "y", to: "z", cost: 2 },
+    ];
+    assert(spanning_cables(cables).len() == 3);
+}
+
+#[test]
+fn friend_circles_count_isolated_people() {
+    assert(count_groups(["a", "b", "c"], []) == 3);
+    assert(count_groups(["a", "b", "c"], [("a", "b"), ("b", "c")]) == 1);
+    assert(count_groups(["a"], [("b", "c")]) == 2);
+}

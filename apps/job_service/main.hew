@@ -1,0 +1,517 @@
+// A local command service. Each attempt starts from the first step; retrying
+// external effects is always an explicit operator decision.
+import hew.db.sqlite;
+import hew.db.sql.{Param, CellValue, QueryResult};
+import std.encoding.json;
+import std.encoding.utf8;
+import std.net;
+import std.net.http.codec;
+import std.net.http.router;
+import std.os;
+import std.process;
+import std.string;
+import "../../machines/job_pipeline.hew";
+
+#[wire]
+pub type Step {
+    program: string @1;
+    args: Vec<string> @2;
+}
+
+#[wire]
+pub type Submission {
+    steps: Vec<Step> @1;
+    timeout_ms: i64 @2;
+    max_output_bytes: i64 @3;
+}
+
+#[wire]
+pub type Snapshot {
+    id: i64 @1;
+    status: string @2;
+    attempts: i64 @3;
+    progress: i64 @4;
+    result: string @5;
+    cancel_requested: bool @6;
+}
+
+type Assignment {
+    id: i64;
+    attempt: i64;
+    specification: Submission;
+}
+
+enum ServiceError {
+    Database(string);
+    Unavailable;
+    Invalid(string);
+    NotFound;
+    Conflict(string);
+}
+
+impl Display for ServiceError {
+    fn fmt(self) -> string {
+        match self {
+            .Database(message) | .Invalid(message) | .Conflict(message) => message,
+            .Unavailable => "the service actor stopped before replying",
+            .NotFound => "job not found",
+        }
+    }
+}
+
+impl Error for ServiceError {}
+
+impl From<ActorError<sqlite.SqliteError>> for ServiceError {
+    fn from(value: ActorError<sqlite.SqliteError>) -> ServiceError {
+        match value {
+            .Failed(cause) => .Database(sqlite.error_message(cause)),
+            _ => .Unavailable,
+        }
+    }
+}
+
+impl From<ActorError<ServiceError>> for ServiceError {
+    fn from(value: ActorError<ServiceError>) -> ServiceError {
+        match value {
+            .Failed(cause) => cause,
+            _ => .Unavailable,
+        }
+    }
+}
+
+pub fn validate(specification: Submission) fails ServiceError {
+    if specification.steps.is_empty() || specification.steps.len() > 32 {
+        return error .Invalid("submit between 1 and 32 steps");
+    }
+    if specification.timeout_ms < 1 || specification.timeout_ms > 60000 {
+        return error .Invalid("timeout_ms must be between 1 and 60000 per step");
+    }
+    if specification.max_output_bytes < 0 || specification.max_output_bytes > 65536 {
+        return error .Invalid("max_output_bytes must be between 0 and 65536 for the whole attempt");
+    }
+    for step in specification.steps {
+        if step.program.is_empty() || step.program.contains("\0") || step.args.len() > 128 {
+            return error .Invalid("each step needs a program and at most 128 arguments");
+        }
+        for arg in step.args {
+            if arg.contains("\0") {
+                return error .Invalid("arguments must not contain NUL");
+            }
+        }
+    }
+}
+
+fn cell(value: CellValue) -> string {
+    match value {
+        .Text(raw) => utf8.decode_lossy(raw),
+        .Null => "",
+    }
+}
+
+fn integer(value: CellValue) -> i64 {
+    cell(value).to_int().expect("database integer")
+}
+
+fn snapshot(result: QueryResult) -> Snapshot fails ServiceError {
+    if result.rows.is_empty() {
+        return error .NotFound;
+    }
+    let row = result.rows[0].values;
+    Snapshot { id: integer(row[0]), status: cell(row[1]), attempts: integer(row[2]), progress: integer(row[3]), result: cell(row[4]), cancel_requested: integer(row[5]) != 0 }
+}
+
+fn load(db: sqlite.Db, id: i64) -> Snapshot fails ServiceError {
+    snapshot(db.query_params("SELECT id,status,attempts,progress,result,cancel_requested FROM jobs WHERE id=?", [Param.Int(id)])?)?
+}
+
+fn restore_job(status: string, progress: i64, result: string) -> Job {
+    match status {
+        "Queued" => .Queued,
+        "Validating" => .Validating,
+        "Processing" => .Processing { pct: progress },
+        "Done" => .Done,
+        "Cancelled" => .Cancelled,
+        "Interrupted" => .Interrupted,
+        _ => .Failed { reason: result },
+    }
+}
+
+// Only this actor uses the database actor. It serializes complete transactions,
+// so no other message can interleave between BEGIN and COMMIT.
+actor Store {
+    let db: sqlite.Db;
+    var stopping: bool = false;
+
+    receive fn shutdown() {
+        stopping = true;
+    }
+    receive fn is_stopping() -> bool {
+        stopping
+    }
+
+    receive fn initialize() fails ServiceError {
+        db.execute("PRAGMA journal_mode=WAL")?;
+        db.execute("CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, specification TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, progress INTEGER NOT NULL DEFAULT 0, result TEXT NOT NULL DEFAULT '', cancel_requested INTEGER NOT NULL DEFAULT 0)")?;
+        db.execute("CREATE TABLE IF NOT EXISTS attempts (job_id INTEGER NOT NULL, number INTEGER NOT NULL, status TEXT NOT NULL, progress INTEGER NOT NULL DEFAULT 0, result TEXT NOT NULL DEFAULT '', PRIMARY KEY(job_id,number))")?;
+        db.execute("CREATE TABLE IF NOT EXISTS submissions (request_key TEXT PRIMARY KEY NOT NULL, job_id INTEGER NOT NULL UNIQUE REFERENCES jobs(id))")?;
+        db.execute("BEGIN IMMEDIATE")?;
+        finish_transaction(db, recover(db))?;
+    }
+
+    receive fn submit(specification: Submission, key: Option<string>) -> Snapshot fails ServiceError {
+        validate(specification)?;
+        if let .Some(token) = key {
+            if token.is_empty() || token.to_bytes().len() > 128 || token.contains("\0") {
+                return error .Invalid("Idempotency-Key must be 1 to 128 bytes without NUL");
+            }
+        }
+        db.execute("BEGIN IMMEDIATE")?;
+        finish_transaction(db, submit_job(db, key, json.encode(specification)))?
+    }
+
+    receive fn get(id: i64) -> Snapshot fails ServiceError {
+        load(db, id)?
+    }
+
+    receive fn history(id: i64) -> string fails ServiceError {
+        let _ = load(db, id)?;
+        let rows = db.query_params("SELECT number,status,progress,result FROM attempts WHERE job_id=? ORDER BY number", [Param.Int(id)])?;
+        var history = json.array();
+        for row in rows.rows {
+            var item = json.object();
+            item.set("number", json.from_int(integer(row.values[0]))).expect("object");
+            item.set("status", json.from_string(cell(row.values[1]))).expect("object");
+            item.set("progress", json.from_int(integer(row.values[2]))).expect("object");
+            item.set("result", json.from_string(cell(row.values[3]))).expect("object");
+            history.push(item).expect("array");
+        }
+        history.stringify().expect("JSON history")
+    }
+
+    receive fn retry(id: i64) -> Snapshot fails ServiceError {
+        let previous = load(db, id)?;
+        var state = restore_job(previous.status, previous.progress, previous.result);
+        let _ = state.step(.Retry).expect("machine event settles within its transition limit");
+        if state != Job.Queued || previous.status == "Queued" {
+            return error .Conflict("only failed, cancelled or interrupted work can be retried");
+        }
+        db.execute_params("UPDATE jobs SET status=?,progress=0,result='',cancel_requested=0 WHERE id=?", [Param.Text(state.state_name()), Param.Int(id)])?;
+        load(db, id)?
+    }
+
+    receive fn cancel(id: i64) -> Snapshot fails ServiceError {
+        let previous = load(db, id)?;
+        if previous.status == "Queued" {
+            var state: Job = .Queued;
+            let _ = state.step(.Cancel).expect("machine event settles within its transition limit");
+            db.execute_params("UPDATE jobs SET status=?,result='cancelled before dispatch' WHERE id=?", [Param.Text(state.state_name()), Param.Int(id)])?;
+        } else if previous.status == "Processing" || previous.status == "Validating" {
+            db.execute_params("UPDATE jobs SET cancel_requested=1 WHERE id=?", [Param.Int(id)])?;
+        } else {
+            return error .Conflict("job is already terminal");
+        }
+        load(db, id)?
+    }
+
+    receive fn claim() -> Option<Assignment> fails ServiceError {
+        if stopping {
+            return .None;
+        }
+        let result = db.query("SELECT id,attempts,specification FROM jobs WHERE status='Queued' ORDER BY id LIMIT 1")?;
+        if result.rows.is_empty() {
+            return .None;
+        }
+        let row = result.rows[0].values;
+        let id = integer(row[0]);
+        let attempt = integer(row[1]) + 1;
+        let specification = json.decode<Submission>(cell(row[2])).expect("stored submission");
+        db.execute("BEGIN IMMEDIATE")?;
+        finish_transaction(db, begin_attempt(db, id, attempt))?;
+        .Some(Assignment { id, attempt, specification })
+    }
+
+    receive fn record(id: i64, attempt: i64, status: string, progress: i64, result: string) fails ServiceError {
+        db.execute("BEGIN IMMEDIATE")?;
+        finish_transaction(db, record_attempt(db, id, attempt, status, progress, result))?;
+    }
+}
+
+// Bind the key to the decoded command and its limits in the same commit that
+// queues the work. Repeating a submission only reads the original job.
+fn submit_job(db: sqlite.Db, key: Option<string>, encoded: string) -> Snapshot fails ServiceError {
+    if let .Some(token) = key {
+        let previous = db.query_params("SELECT job_id,specification FROM submissions JOIN jobs ON jobs.id=submissions.job_id WHERE request_key=?", [Param.Text(token)])?;
+        if !previous.rows.is_empty() {
+            let row = previous.rows[0].values;
+            if cell(row[1]) != encoded {
+                return error .Conflict("Idempotency-Key already belongs to a different submission");
+            }
+            return load(db, integer(row[0]))?;
+        }
+    }
+    db.execute_params("INSERT INTO jobs(specification,status) VALUES (?, 'Queued')", [Param.Text(encoded)])?;
+    let result = db.query("SELECT last_insert_rowid()")?;
+    let id = integer(result.rows[0].values[0]);
+    if let .Some(token) = key {
+        db.execute_params("INSERT INTO submissions(request_key,job_id) VALUES (?,?)", [Param.Text(token), Param.Int(id)])?;
+    }
+    load(db, id)?
+}
+
+// Every exit after BEGIN either commits or attempts rollback, including a
+// commit rejected by SQLite (for example, a full disk).
+fn finish_transaction<T>(db: sqlite.Db, outcome: Result<T, ServiceError>) -> T fails ServiceError {
+    let value = match outcome {
+        .Ok(value) => value,
+        .Err(error) => {
+            let _ = db.execute("ROLLBACK");
+            return error error;
+        }
+    };
+    if let .Err(error) = db.execute("COMMIT") {
+        let _ = db.execute("ROLLBACK");
+        return error ServiceError.from(error);
+    }
+    value
+}
+
+fn recover(db: sqlite.Db) fails ServiceError {
+    db.execute("UPDATE attempts SET status='Interrupted',result='service stopped; external effects may have occurred' WHERE status IN ('Validating','Processing')")?;
+    db.execute("UPDATE jobs SET status='Interrupted',result='service stopped; explicitly retry after inspecting external effects',cancel_requested=0 WHERE status IN ('Queued','Validating','Processing')")?;
+}
+
+fn begin_attempt(db: sqlite.Db, id: i64, attempt: i64) fails ServiceError {
+    db.execute_params("INSERT INTO attempts(job_id,number,status) VALUES (?,?,'Validating')", [Param.Int(id), Param.Int(attempt)])?;
+    db.execute_params("UPDATE jobs SET attempts=?,status='Validating',progress=0,result='' WHERE id=?", [Param.Int(attempt), Param.Int(id)])?;
+}
+
+fn record_attempt(db: sqlite.Db, id: i64, attempt: i64, status: string, progress: i64, result: string) fails ServiceError {
+    db.execute_params("UPDATE attempts SET status=?,progress=?,result=? WHERE job_id=? AND number=?", [Param.Text(status), Param.Int(progress), Param.Text(result), Param.Int(id), Param.Int(attempt)])?;
+    db.execute_params("UPDATE jobs SET status=?,progress=?,result=? WHERE id=? AND attempts=?", [Param.Text(status), Param.Int(progress), Param.Text(result), Param.Int(id), Param.Int(attempt)])?;
+}
+
+fn wait_cancel(store: Store, id: i64) {
+    loop {
+        if store.is_stopping().expect("store available") || store.get(id).expect("store available").cancel_requested {
+            return;
+        }
+        sleep(20ms);
+    }
+}
+
+actor Worker {
+    receive fn run(store: Store, work: Assignment) fails ServiceError {
+        var state: Job = .Queued;
+        let _ = state.step(.Submit).expect("machine event settles within its transition limit");
+        let _ = state.step(.Validated).expect("machine event settles within its transition limit");
+        var output = "";
+        var remaining = work.specification.max_output_bytes;
+        for index in 0..work.specification.steps.len() {
+            store.record(work.id, work.attempt, state.state_name(), index * 100 / work.specification.steps.len(), output)?;
+            let step = work.specification.steps[index];
+            var command = process.command(step.program, step.args);
+            command.stdin = .Null;
+            let limits = process.CaptureLimits { timeout: work.specification.timeout_ms * 1ms, max_output_bytes: remaining };
+            let captured: Option<Result<process.CommandOutput, process.ProcessError>> = select {
+                result from command.output(limits) => .Some(result),
+                cancelled from wait_cancel(store, work.id) => .None,
+            };
+            match captured {
+                .None => {
+                    let result = if store.is_stopping().expect("store available") {
+                        let _ = state.step(.Interrupt).expect("machine event settles within its transition limit");
+                        "service stopped; owned child killed and reaped; inspect effects before retrying"
+                    } else {
+                        let _ = state.step(.Cancel).expect("machine event settles within its transition limit");
+                        "cancelled; owned child killed and reaped"
+                    };
+                    store.record(work.id, work.attempt, state.state_name(), index * 100 / work.specification.steps.len(), f"{result}\n{output}")?;
+                    return;
+                }
+                .Some(.Err(error)) => {
+                    let _ = state.step(.Crash { why: f"{error}" }).expect("machine event settles within its transition limit");
+                    store.record(work.id, work.attempt, state.state_name(), index * 100 / work.specification.steps.len(), f"step {index + 1}: {error}\n{output}")?;
+                    return;
+                }
+                .Some(.Ok(result)) => {
+                    let retained = result.stdout.to_bytes().len() + result.stderr.to_bytes().len();
+                    if retained > remaining {
+                        let _ = state.step(.Crash { why: "decoded output exceeds budget" }).expect("machine event settles within its transition limit");
+                        store.record(work.id, work.attempt, state.state_name(), index * 100 / work.specification.steps.len(), f"step {index + 1}: decoded output limit exceeded\n{output}")?;
+                        return;
+                    }
+                    remaining -= retained;
+                    output += result.stdout;
+                    output += result.stderr;
+                    if result.status != process.ExitStatus.Exited(0) {
+                        let _ = state.step(.Crash { why: f"{result.status}" }).expect("machine event settles within its transition limit");
+                        store.record(work.id, work.attempt, state.state_name(), index * 100 / work.specification.steps.len(), f"step {index + 1}: {result.status}\n{output}")?;
+                        return;
+                    }
+                    let _ = state.step(.Progress { pct: (index + 1) * 100 / work.specification.steps.len() }).expect("machine event settles within its transition limit");
+                }
+            }
+        }
+        store.record(work.id, work.attempt, state.state_name(), 100, output)?;
+    }
+}
+
+supervisor Workers {
+    strategy: simple_one_for_one;
+    intensity: 5 within 60s;
+    pool workers: Worker count: 2;
+}
+
+fn lane(store: Store, worker: Worker) {
+    while !store.is_stopping().expect("store available") {
+        match store.claim().expect("claim durable work") {
+            .None => sleep(20ms),
+            .Some(work) => {
+                if let .Err(error) = worker.run(store, work) {
+                    store.record(work.id, work.attempt, "Interrupted", 0, f"worker stopped: {error}; inspect effects before retrying").expect("record interruption");
+                    if let .Trapped(_) = error {
+                        restarted(worker);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn respond(connection: net.Connection, status: i64, body: string) {
+    let response = codec.response_json(status, body).expect("valid response status and JSON content type");
+    let _ = connection.send(response.to_bytes());
+}
+
+fn serve(connection: net.Connection, table: router.Router<Endpoint>, store: Store) {
+    var raw = bytes.new();
+    loop {
+        let chunk = connection.recv() ?? bytes.new();
+        if chunk.is_empty() {
+            return;
+        }
+        raw.append(chunk);
+        if raw.len() > 131072 {
+            respond(connection, 413, json.encode("request too large"));
+            return;
+        }
+        let text = utf8.decode_lossy(raw);
+        if codec.over_limit(text) || codec.request_complete(text) {
+            break;
+        }
+    }
+    let parsed = codec.parse_request(utf8.decode_lossy(raw)) handle error {
+        respond(connection, error.status(), json.encode("invalid HTTP request"));
+        return;
+    };
+    let .Some(request) = parsed else {
+        respond(connection, 400, json.encode("incomplete HTTP request"));
+        return;
+    };
+    let found = table.resolve(request.method(), request.path()) handle error {
+        let status = match error {
+            .NotFound => 404,
+            .MethodNotAllowed(_) => 405,
+            _ => 400,
+        };
+        respond(connection, status, json.encode(f"{error}"));
+        return;
+    };
+    let reply = dispatch(store, found.value, found.param("id") handle _ { "" }, request.body(), request.header("Idempotency-Key"));
+    let (status, text) = match reply {
+        .Ok(text) => (if found.value == Endpoint.Submit { 202 } else { 200 }, text),
+        .Err(error) => (match error {
+            .NotFound => 404,
+            .Invalid(_) => 400,
+            .Conflict(_) => 409,
+            _ => 500,
+        }, json.encode(f"{error}")),
+    };
+    respond(connection, status, text);
+}
+
+enum Endpoint {
+    Health;
+    Submit;
+    Inspect;
+    History;
+    Retry;
+    Cancel;
+}
+
+fn routes() -> router.Router<Endpoint> {
+    var table: router.Router<Endpoint> = router.new();
+    table.add("GET", "/health", .Health).expect("route");
+    table.add("POST", "/jobs", .Submit).expect("route");
+    table.add("GET", "/jobs/{id}", .Inspect).expect("route");
+    table.add("GET", "/jobs/{id}/attempts", .History).expect("route");
+    table.add("POST", "/jobs/{id}/retry", .Retry).expect("route");
+    table.add("POST", "/jobs/{id}/cancel", .Cancel).expect("route");
+    table
+}
+
+fn dispatch(store: Store, endpoint: Endpoint, id: string, body: string, key: Option<string>) -> string fails ServiceError {
+    if endpoint == Endpoint.Health {
+        return "{\"status\":\"ok\"}";
+    }
+    if endpoint == Endpoint.Submit {
+        if body.to_bytes().len() > 65536 {
+            return error .Invalid("submission exceeds 65536 bytes");
+        }
+        let specification = json.decode<Submission>(body) handle error {
+            return error .Invalid(f"invalid submission: {error}");
+        };
+        return json.encode(store.submit(specification, key)?);
+    }
+    let job = id.to_int() handle _ {
+        return error .Invalid("job id must be an integer");
+    };
+    match endpoint {
+        .Inspect => json.encode(store.get(job)?),
+        .History => store.history(job)?,
+        .Retry => json.encode(store.retry(job)?),
+        .Cancel => json.encode(store.cancel(job)?),
+        _ => "",
+    }
+}
+
+fn main() fails ServiceError {
+    let args = os.args();
+    let path = args.get(1) ?? "jobs.db";
+    let port = args.get(2) ?? "8080";
+    let db = spawn sqlite.Db { path };
+    let store = spawn Store { db };
+    store.initialize()?;
+    let workers = spawn Workers;
+    let first = fork lane(store, workers.workers[0]);
+    let second = fork lane(store, workers.workers[1]);
+    let listener = net.listen(f"127.0.0.1:{port}") handle error {
+        return error .Invalid(f"listen: {error}");
+    };
+    let incoming = listener.incoming();
+    let shutdown = os.shutdown_signal();
+    let table = routes();
+    println(f"Job service: http://127.0.0.1:{port} (database: {path})");
+    loop {
+        let next = select {
+            connection from incoming.recv() => connection,
+            requested from shutdown.recv() => .None,
+        };
+        let connection = match next {
+            .Some(connection) => connection,
+            .None => break,
+        };
+        scope within 5s {
+            serve(connection, table, store);
+        } handle failure {};
+    }
+    store.shutdown().expect("store available");
+    await first;
+    await second;
+    stop(workers);
+    stopped(workers);
+    stop(store);
+    stopped(store);
+    stop(db);
+    stopped(db);
+}

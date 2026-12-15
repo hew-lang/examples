@@ -1,0 +1,54 @@
+// rle_test.hew — Tests for algorithms/rle.hew
+//
+// Run: hew test tests/rle_test.hew
+
+import std.iter;
+
+import "../algorithms/rle.hew";
+
+#[test]
+fn runs_group_repeated_symbols() {
+    let got: Vec<Run> = iter.collect(runs("aaabcc"));
+    assert(got == [Run { symbol: 'a', length: 3 }, Run { symbol: 'b', length: 1 }, Run { symbol: 'c', length: 2 }]);
+}
+
+#[test]
+fn encode_groups_runs() {
+    assert(encode("AAABBBCCDA") == .Ok("3A3B2C1D1A"));
+    assert(encode("") == .Ok(""));
+}
+
+#[test]
+fn encode_counts_characters_not_bytes() {
+    assert(encode("ééé") == .Ok("3é"));
+}
+
+#[test]
+fn encode_rejects_digits() {
+    assert(encode("R2D2") == .Err(RleError.DigitInText('2')));
+}
+
+#[test]
+fn decode_reads_multi_digit_lengths() {
+    assert(decode("12x1y") == .Ok("xxxxxxxxxxxxy"));
+}
+
+#[test]
+fn decode_rejects_symbol_without_length() {
+    assert(decode("3AB") == .Err(RleError.MissingLength('B')));
+}
+
+#[test]
+fn decode_rejects_trailing_length() {
+    assert(decode("2A5") == .Err(RleError.MissingSymbol(5)));
+}
+
+// Text either survives a round trip or holds a digit.
+#[test]
+fn round_trip_restores_text(text: string) {
+    match encode(text) {
+        .Ok(encoded) => assert(decode(encoded) == .Ok(text)),
+        .Err(.DigitInText(_)) => assert(iter.any(text.iter(), |c: char| c.is_digit())),
+        .Err(_) => assert(false),
+    }
+}

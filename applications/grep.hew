@@ -1,0 +1,186 @@
+// grep.hew — Search files for a fixed string, like `grep -F -n`
+//
+// Prints each selected line with its line number, prefixed by the file name
+// when more than one file is searched. `-i` ignores case, `-v` selects the
+// lines that do not match and `-c` prints only a count per file. Follows
+// grep's exit-status contract: 0 when a line was selected, 1 when none was,
+// 2 when a file could not be read or the arguments were wrong. A file that
+// cannot be read is reported and skipped; the search goes on with the rest.
+//
+// Hew features:
+//   - `std.cli` for flags, positional arguments and `--help`
+//   - a `UsageError` enum that wraps the parser's own error
+//   - a search function declared `fails fs.IoError`, recovered per file in
+//     `main` with `handle`, so one bad file does not stop the others
+//   - a `Query` record whose method decides whether a line matches
+//   - error messages on stderr through `io.write_err`
+// Run:
+//   hew run applications/grep.hew -- [-i] [-v] [-c] <pattern> <file>...
+//   hew run applications/grep.hew -- -i "IMPORT" applications/grep.hew
+// Output: `line:text` for each selected line, `file:line:text` when several
+//         files are searched, or one count per file with `-c`
+// Tests:  hew test tests/grep_test.hew
+import std.cli;
+
+import std.fs;
+
+import std.io;
+
+import std.iter;
+
+import std.os;
+
+// What to look for, and how.
+pub type Query {
+    pattern: string;
+    ignore_case: bool;
+    invert: bool;
+}
+
+impl Query {
+    pub fn matches(self, line: string) -> bool {
+        self.matches_pattern(line, self.search_pattern())
+    }
+
+    fn search_pattern(self) -> string {
+        if self.ignore_case { self.pattern.to_lower() } else { self.pattern }
+    }
+
+    fn matches_pattern(self, line: string, pattern: string) -> bool {
+        let found = match self.ignore_case {
+            true => line.to_lower().contains(pattern),
+            false => line.contains(pattern),
+        };
+        found != self.invert
+    }
+}
+
+pub type Options {
+    query: Query;
+    count_only: bool;
+    files: Vec<string>;
+}
+
+pub enum UsageError {
+    Cli(cli.ParseError);
+    MissingPattern;
+    MissingFiles;
+}
+
+impl Display for UsageError {
+    fn fmt(self) -> string {
+        match self {
+            .Cli(e) => f"{e}",
+            .MissingPattern => "no pattern given",
+            .MissingFiles => "no files given",
+        }
+    }
+}
+
+impl Error for UsageError {}
+
+// What the command line asks for: help text, or a search.
+pub enum Request {
+    Help(string);
+    Search(Options);
+}
+
+fn command() -> cli.Command {
+    var grep = cli.command("grep", "Print the lines of each file that contain a fixed string");
+    grep.argument(cli.flag("ignore-case", .Some("i"), "Ignore upper and lower case"));
+    grep.argument(cli.flag("invert-match", .Some("v"), "Select the lines that do not match"));
+    grep.argument(cli.flag("count", .Some("c"), "Print only the number of selected lines per file"));
+    grep.positionals("PATTERN FILE");
+    grep
+}
+
+// Parse the arguments after the program name.
+pub fn parse_args(args: Vec<string>) -> Request fails UsageError {
+    let matches = match command().parse(args)? {
+        .Help(text) => return .Help(text),
+        .Parsed(matches) => matches.selected(),
+    };
+    let .Some(pattern) = matches.positionals.get(0) else {
+        return error .MissingPattern;
+    };
+    if matches.positionals.len() < 2 {
+        return error .MissingFiles;
+    }
+    let query = Query { pattern, ignore_case: matches.flag("ignore-case"), invert: matches.flag("invert-match") };
+    .Search(Options { query, count_only: matches.flag("count"), files: matches.positionals[1..] })
+}
+
+// A readable reason for a file that could not be searched.
+fn reason(e: fs.IoError) -> string {
+    match e {
+        .NotFound(_) => "no such file",
+        .PermissionDenied(_) => "permission denied",
+        // fs.read reports text that is not valid UTF-8 as Other(0).
+        .Other(0) => "not a UTF-8 text file",
+        _ => f"cannot read ({e})",
+    }
+}
+
+// The lines of `text`. A final newline ends the last line rather than
+// starting an empty one, and an empty file has no lines at all, as `grep -v`
+// and `grep -c` expect.
+pub fn lines_of(text: string) -> Vec<string> {
+    var lines = text.lines();
+    if text.is_empty() || text.ends_with("\n") {
+        let _ = lines.pop();
+    }
+    lines
+}
+
+// Search one file, print what it selects, and return how many lines were
+// selected.
+fn search(path: string, opts: Options, pattern: string) -> i64 fails fs.IoError {
+    let text = fs.read(path)?;
+    let prefix = match opts.files.len() > 1 {
+        true => f"{path}:",
+        false => "",
+    };
+    var selected = 0;
+    for (index, line) in iter.enumerate(lines_of(text).iter()) {
+        if opts.query.matches_pattern(line, pattern) {
+            selected += 1;
+            if !opts.count_only {
+                println(f"{prefix}{index + 1}:{line}");
+            }
+        }
+    }
+    if opts.count_only {
+        println(f"{prefix}{selected}");
+    }
+    selected
+}
+
+fn main() -> i32 {
+    let opts = match parse_args(os.args()[1..]) {
+        .Ok(.Search(opts)) => opts,
+        .Ok(.Help(text)) => {
+            println(text);
+            return 0;
+        }
+        .Err(e) => {
+            let _ = io.write_err(f"grep: {e}\nTry `grep --help`.\n");
+            return 2;
+        }
+    };
+    var matched = false;
+    var unreadable = false;
+    let pattern = opts.query.search_pattern();
+    for path in opts.files {
+        let count = search(path, opts, pattern) handle e {
+            let _ = io.write_err(f"grep: {path}: {reason(e)}\n");
+            unreadable = true;
+            0
+        };
+        matched = matched || count > 0;
+    }
+    match (unreadable, matched) {
+        (true, _) => 2,
+        (false, true) => 0,
+        (false, false) => 1,
+    }
+}

@@ -1,0 +1,40 @@
+// prime_sieve.hew — Sieve of Eratosthenes
+//
+// Start by assuming every number is prime. Walking upward, each number that
+// is still marked prime is recorded and all of its multiples are crossed off,
+// beginning at its square: smaller multiples already have a smaller factor.
+//
+// Hew features: the repeat literal `[true; n]` for a table sized at run
+//   time, strided ranges with `(a..b).step_by(k)`, and tuples in a table of
+//   cases.
+// Run: hew run algorithms/prime_sieve.hew
+// Tests: hew test tests/prime_sieve_test.hew
+
+// Every prime strictly below `limit`, in ascending order.
+pub fn primes_below(limit: i64) -> Vec<i64> {
+    if limit < 3 {
+        return [];
+    }
+    var is_prime = [true; limit];
+    var primes: Vec<i64> = [];
+    for n in 2..limit {
+        if is_prime[n] {
+            primes.push(n);
+            for multiple in (n * n .. limit).step_by(n) {
+                is_prime[multiple] = false;
+            }
+        }
+    }
+    primes
+}
+
+fn main() {
+    println(f"Primes below 30: {primes_below(30):?}");
+    // (limit, how many primes lie below it)
+    let known = [(10, 4), (100, 25), (1000, 168), (10000, 1229), (1000000, 78498)];
+    for (limit, expected) in known {
+        let count = primes_below(limit).len();
+        println(f"Primes below {limit}: {count}");
+        assert(count == expected, f"pi({limit}) is {expected}");
+    }
+}

@@ -1,0 +1,169 @@
+// lz77.hew — LZ77 sliding-window compression
+//
+// LZ77 replaces repeated text with a back-reference: "copy `length`
+// characters starting `offset` characters back". This version (the LZSS
+// variant that DEFLATE uses) emits a `Copy` only when the match is at least
+// MIN_MATCH long, and a `Literal` otherwise. The window is 4096 characters
+// and the longest copy is 258, the same limits as DEFLATE.
+//
+// Hew features:
+//   - a `Token` enum for the compressed stream instead of a sentinel-filled
+//     (offset, length, char) triple
+//   - scalar string indexing (`text[i]`), which is O(1), for the match search
+//   - overlapping copies: `Copy { offset: 1, length: 7 }` after `a` produces
+//     `aaaaaaa`, because each copied character is read after the one before
+//     it is written
+//   - a decoder that fails with `DecodeError` on a reference to text it has
+//     not produced yet, instead of trapping on a bad index
+// Run:    hew run applications/lz77.hew
+// Output: for each input, its tokens with copies as <offset,length>, the
+//         estimated size and the round-trip check; then a corrupt stream
+// Tests:  hew test tests/lz77_test.hew
+import std.math;
+
+const WINDOW_SIZE: i64 = 4096;
+
+const MIN_MATCH: i64 = 3;
+
+const MAX_MATCH: i64 = 258;
+
+pub enum Token {
+    Literal(char);
+    Copy { offset: i64; length: i64; }
+}
+
+impl Token {
+    // How many characters of the original text this token stands for.
+    fn width(self) -> i64 {
+        match self {
+            .Literal(_) => 1,
+            .Copy { length, .. } => length,
+        }
+    }
+}
+
+pub enum DecodeError {
+    BadOffset { offset: i64; produced: i64; }
+}
+
+impl Display for DecodeError {
+    fn fmt(self) -> string {
+        match self {
+            .BadOffset { offset, produced } => f"copy reaches {offset} back, but the output so far is {produced} long",
+        }
+    }
+}
+
+impl Error for DecodeError {}
+
+// Length of the common run starting at `a` and `b`, up to `limit` characters.
+fn match_length(text: string, a: i64, b: i64, limit: i64) -> i64 {
+    var n = 0;
+    while n < limit && text[a + n] == text[b + n] {
+        n += 1;
+    }
+    n
+}
+
+// The token for the text at `pos`: a copy of the longest earlier match that
+// starts inside the window, or a literal when no match is long enough. A
+// match may run past `pos` into the text it is about to produce.
+fn next_token(text: string, pos: i64) -> Token {
+    let limit = math.min(MAX_MATCH, text.len() - pos);
+    var best_offset = 0;
+    var best_length = 0;
+    for start in math.max(0, pos - WINDOW_SIZE) .. pos {
+        let length = match_length(text, start, pos, limit);
+        if length > best_length {
+            best_offset = pos - start;
+            best_length = length;
+        }
+    }
+    if best_length >= MIN_MATCH {
+        .Copy { offset: best_offset, length: best_length }
+    } else {
+        .Literal(text[pos])
+    }
+}
+
+pub fn encode(text: string) -> Vec<Token> {
+    var tokens: Vec<Token> = [];
+    var pos = 0;
+    while pos < text.len() {
+        let token = next_token(text, pos);
+        pos += token.width();
+        tokens.push(token);
+    }
+    tokens
+}
+
+pub fn decode(tokens: Vec<Token>) -> string fails DecodeError {
+    var out = "";
+    for token in tokens {
+        match token {
+            .Literal(c) => out.push(c),
+            .Copy { offset, length } => {
+                if offset < 1 || offset > out.len() {
+                    return error .BadOffset { offset, produced: out.len() };
+                }
+                let start = out.len() - offset;
+                for i in 0..length {
+                    out.push(out[start + i]);
+                }
+            }
+        }
+    }
+    out
+}
+
+// Literals print as themselves and copies as <offset,length>.
+pub fn show(tokens: Vec<Token>) -> string {
+    var out = "";
+    for token in tokens {
+        match token {
+            .Literal(c) => out.push(c),
+            .Copy { offset, length } => {
+                out += f"<{offset},{length}>";
+            }
+        }
+    }
+    out
+}
+
+// Estimated size in bits: a flag bit, then 8 bits for a literal or 12 bits of
+// offset plus 8 bits of length for a copy.
+fn encoded_bits(tokens: Vec<Token>) -> i64 {
+    var bits = 0;
+    for token in tokens {
+        bits += match token {
+            .Literal(_) => 9,
+            .Copy { .. } => 21,
+        };
+    }
+    bits
+}
+
+fn main() {
+    println("=== LZ77 ===");
+    let inputs = ["abracadabra abracadabra the quick brown fox jumps over the lazy dog the quick brown fox", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "no repeats"];
+    for input in inputs {
+        let tokens = encode(input);
+        let bytes_out = (encoded_bits(tokens) + 7) / 8;
+        println("");
+        println(f"input:   \"{input}\"");
+        println(f"tokens:  {show(tokens)}");
+        println(f"size:    {input.len()} bytes -> about {bytes_out} bytes in {tokens.len()} tokens");
+        match decode(tokens) {
+            .Ok(text) if text == input => println("decoded: round trip ok"),
+            .Ok(text) => println(f"decoded: \"{text}\" (round trip changed the text)"),
+            .Err(e) => println(f"decoded: {e}"),
+        }
+    }
+    println("");
+    // A copy that reaches back before the start of the output is corrupt input.
+    let corrupt: Vec<Token> = [.Literal('a'), .Copy { offset: 2, length: 3 }];
+    match decode(corrupt) {
+        .Ok(text) => println(f"corrupt stream {show(corrupt)} decoded to \"{text}\""),
+        .Err(e) => println(f"corrupt stream {show(corrupt)}: {e}"),
+    }
+}

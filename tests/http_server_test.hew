@@ -1,0 +1,52 @@
+// http_server_test.hew — Tests for the routing in networking/http-server.hew
+//
+// The routes are checked without a socket: `route` decides the reply, and
+// only `main` sends it.
+//
+// Run: hew test tests/http_server_test.hew
+import "../networking/http-server.hew";
+
+fn get(path: string) -> Reply {
+    route(route_table(), "GET", path, "", 1)
+}
+
+#[test]
+fn the_root_greets() {
+    let reply = get("/");
+    assert(reply.status == 200);
+    assert(reply.body == "Hello from Hew!\n");
+}
+
+#[test]
+fn a_path_parameter_is_percent_decoded() {
+    assert(get("/hello/Ren%C3%A9").body == "Hello, René!\n");
+}
+
+#[test]
+fn health_reports_the_request_count_as_json() {
+    let reply = route(route_table(), "GET", "/health", "", 3);
+    assert(reply.content_type == "application/json");
+    assert(reply.body == "{\"status\": \"ok\", \"requests\": 3}");
+}
+
+#[test]
+fn echo_returns_the_body() {
+    assert(route(route_table(), "POST", "/echo", "hi", 1).body == "hi");
+}
+
+#[test]
+fn a_known_path_with_the_wrong_method_is_405() {
+    let reply = route(route_table(), "PUT", "/echo", "", 1);
+    assert(reply.status == 405);
+    assert(reply.body.contains("allowed: POST"));
+}
+
+#[test]
+fn an_unknown_path_is_404() {
+    assert(get("/missing").status == 404);
+}
+
+#[test]
+fn a_malformed_escape_is_400() {
+    assert(get("/hello/%ZZ").status == 400);
+}

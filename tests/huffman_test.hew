@@ -1,0 +1,76 @@
+// huffman_test.hew — Tests for algorithms/huffman.hew
+//
+// Run: hew test tests/huffman_test.hew
+
+import "../algorithms/huffman.hew";
+
+fn round_trip(text: string) -> string fails HuffmanError {
+    let .Some(tree) = build_tree(text) else {
+        return "";
+    };
+    decode(encode(text, codes(tree))?, tree)?
+}
+
+fn tree_for(text: string) -> Tree {
+    build_tree(text).expect("non-empty input")
+}
+
+#[test]
+fn empty_input_has_no_tree() {
+    assert(build_tree("").is_none());
+}
+
+#[test]
+fn single_symbol_uses_one_bit_each() {
+    let tree = tree_for("aaaa");
+    let table = codes(tree);
+    assert(table.len() == 1);
+    assert(table[0].bits == "0");
+    assert(encode("aaaa", table) == .Ok("0000"));
+    assert(decode("0000", tree) == .Ok("aaaa"));
+    assert(decode("01", tree) == .Err(HuffmanError.InvalidBit('1')));
+}
+
+#[test]
+fn frequent_symbols_get_shorter_codes() {
+    for code in codes(tree_for("aaaaaabbc")) {
+        let expected = match code.symbol {
+            'a' => 1,
+            _ => 2,
+        };
+        assert(code.bits.len() == expected);
+    }
+}
+
+#[test]
+fn no_code_is_a_prefix_of_another() {
+    let table = codes(tree_for("abracadabra simsalabim"));
+    for a in table {
+        for b in table {
+            if a.symbol != b.symbol {
+                assert(!b.bits.starts_with(a.bits));
+            }
+        }
+    }
+}
+
+#[test]
+fn damaged_bits_are_reported() {
+    let tree = tree_for("aab");
+    assert(decode("2", tree) == .Err(HuffmanError.InvalidBit('2')));
+    assert(decode("1", tree) == .Ok("a"));
+    assert(decode("01", tree) == .Ok("ba"));
+    let deeper = tree_for("aaaabbc");
+    assert(decode("0", deeper) == .Err(HuffmanError.IncompleteCode));
+}
+
+#[test]
+fn symbols_outside_the_table_are_reported() {
+    let table = codes(tree_for("ab"));
+    assert(encode("abc", table) == .Err(HuffmanError.UnknownSymbol('c')));
+}
+
+#[test]
+fn round_trip_restores_text(text: string) {
+    assert(round_trip(text) == .Ok(text));
+}

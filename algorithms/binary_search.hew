@@ -1,0 +1,53 @@
+// binary_search.hew — Binary search over any sorted vector
+//
+// `lower_bound` finds where a value belongs; `binary_search` builds on it to
+// answer "is it there, and where?". Searching for the first slot that is not
+// less than the target keeps the loop to one comparison and makes duplicates
+// behave: the leftmost match always wins.
+//
+// Hew features: generic functions bounded by `Ord`, `Option<i64>` instead of
+//   a -1 sentinel, a condition-driven `while`, and `{:?}` on an `Option`.
+// Run: hew run algorithms/binary_search.hew
+// Tests: hew test tests/binary_search_test.hew
+
+// Index of the first element of `sorted` that is not less than `target`;
+// `sorted.len()` when every element is smaller. Inserting `target` there
+// keeps the vector sorted.
+pub fn lower_bound<T: Ord>(sorted: Vec<T>, target: T) -> i64 {
+    var low = 0;
+    var high = sorted.len();
+    // Invariant: the answer lies in low..=high.
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if sorted[mid] < target {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    low
+}
+
+// Index of the leftmost element equal to `target`, or `None`.
+pub fn binary_search<T: Ord>(sorted: Vec<T>, target: T) -> Option<i64> {
+    let at = lower_bound(sorted, target);
+    if at < sorted.len() && sorted[at] == target { .Some(at) } else { .None }
+}
+
+fn main() {
+    let primes = [2, 3, 5, 7, 11, 13, 17, 19];
+    println(f"Haystack: {primes:?}");
+    for target in [7, 2, 19, 8, 1, 20] {
+        let verdict = match binary_search(primes, target) {
+            .Some(index) => f"found at index {index}",
+            .None => f"absent; would insert at {lower_bound(primes, target)}",
+        };
+        println(f"Search {target}: {verdict}");
+    }
+    let repeats = [1, 3, 3, 3, 5];
+    println(f"First 3 in {repeats:?}: {binary_search(repeats, 3):?}");
+    let words = ["apple", "banana", "cherry", "fig"];
+    println(f"Search \"cherry\" in {words:?}: {binary_search(words, "cherry"):?}");
+    let empty: Vec<i64> = [];
+    println(f"Search an empty vector: {binary_search(empty, 1):?}");
+}

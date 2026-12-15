@@ -1,0 +1,47 @@
+// presence_test.hew — Tests for actors/presence.hew: monitored connections
+// are reported with how they ended, and a forgotten peer is not reported.
+//
+// Run: hew test tests/presence_test.hew
+import std.stream;
+
+import "../actors/presence.hew";
+
+#[test]
+fn presence_reports_idle_and_kicked_connections() {
+    let (departures, events) = stream.pipe<Departure>(4).expect("create pipe");
+    let presence = spawn Presence { departures };
+    let _idle = connect(presence, "idle", 10ms);
+    let kicked = connect(presence, "kicked", 60s);
+    assert(events.recv() == .Some(Departure { peer: "idle", reason: .Stopped }));
+    terminate(kicked);
+    assert(events.recv() == .Some(Departure { peer: "kicked", reason: .Terminated }));
+    assert(presence.online().expect("presence is running") == []);
+}
+
+#[test]
+fn forgotten_peer_is_not_reported() {
+    let (departures, events) = stream.pipe<Departure>(4).expect("create pipe");
+    let presence = spawn Presence { departures };
+    let quiet = connect(presence, "quiet", 60s);
+    presence.forget("quiet").expect("presence is running");
+    stop(quiet);
+    stopped(quiet);
+    stop(presence);
+    stopped(presence);
+    assert(events.recv().is_none());
+}
+
+// A timer from an earlier arming can be queued behind newer traffic. Ana's
+// connection has been armed three times (start and two sends), so a delivery
+// for arming 1 is stale and only arming 3 closes it.
+#[test]
+fn stale_idle_timer_keeps_the_connection_open() {
+    let (departures, events) = stream.pipe<Departure>(4).expect("create pipe");
+    let presence = spawn Presence { departures };
+    let conn = connect(presence, "ana", 60s);
+    conn.send("hi").expect("connection is open");
+    mailbox(conn).idle_for(1).expect("stale timer is queued");
+    assert(conn.send("still here").expect("connection is open") == "ana: still here");
+    mailbox(conn).idle_for(3).expect("current timer is queued");
+    assert(events.recv() == .Some(Departure { peer: "ana", reason: .Stopped }));
+}

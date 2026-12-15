@@ -1,0 +1,132 @@
+// error-handling.hew — Failing functions, `?`, `handle` and error types
+//
+// Errors are values: a function declares what it can fail with, and callers
+// propagate, convert or recover.
+//
+// Hew features:
+//   - `-> T fails E` declares a failure edge; `return error e` leaves through it
+//   - error enums with `impl Display` for the message and `impl Error` to
+//     mark them as errors; `ConfigError` has no Display and prints as
+//     `Parse: ...`, naming the variant and then its payload
+//   - `?` propagates a failure, converting it into the caller's error type
+//     (here `ParseError` and `LookupError` become variants of `ConfigError`)
+//   - `handle e { ... }` recovers at the call site
+//   - `dyn Error` plus `.context("...")` when a function just reports upward
+//   - matching the `Result` a failing call produces, including nested variants
+// Run:    hew run language/error-handling.hew
+// Tests:  hew test tests/error_handling_test.hew
+import std.string;
+
+const MIN_PORT: i64 = 1;
+
+const MAX_PORT: i64 = 65535;
+
+pub enum ParseError {
+    Empty;
+    NotANumber(string);
+    OutOfRange { value: i64; min: i64; max: i64; }
+}
+
+impl Display for ParseError {
+    fn fmt(self) -> string {
+        match self {
+            .Empty => "the port is empty",
+            .NotANumber(text) => f"`{text}` is not a number",
+            .OutOfRange { value, min, max } => f"{value} is outside {min}..={max}",
+        }
+    }
+}
+
+impl Error for ParseError {}
+
+pub enum LookupError {
+    Missing(string);
+}
+
+impl Display for LookupError {
+    fn fmt(self) -> string {
+        match self {
+            .Missing(key) => f"no `{key}` setting",
+        }
+    }
+}
+
+impl Error for LookupError {}
+
+// Each variant wraps one lower-level error, so `?` converts into it.
+pub enum ConfigError {
+    Lookup(LookupError);
+    Parse(ParseError);
+}
+
+impl Error for ConfigError {}
+
+pub fn parse_port(text: string) -> i64 fails ParseError {
+    if text.is_empty() {
+        return error .Empty;
+    }
+    let value = text.to_int() handle _ {
+        return error .NotANumber(text);
+    };
+    if value < MIN_PORT || value > MAX_PORT {
+        return error .OutOfRange { value, min: MIN_PORT, max: MAX_PORT };
+    }
+    value
+}
+
+// A tiny "config file": key=value pairs.
+fn lookup(config: Vec<string>, key: string) -> string fails LookupError {
+    for line in config {
+        let parts = line.split("=");
+        if parts.len() == 2 && parts[0] == key {
+            return parts[1];
+        }
+    }
+    return error .Missing(key);
+}
+
+pub fn configured_port(config: Vec<string>) -> i64 fails ConfigError {
+    let text = lookup(config, "port")?; // LookupError -> ConfigError.Lookup
+    parse_port(text)? // ParseError  -> ConfigError.Parse
+}
+
+// `dyn Error` accepts any error; `.context` says what was being attempted.
+fn start_server(config: Vec<string>) fails dyn Error {
+    let port = configured_port(config).context("reading the server port")?;
+    println(f"  listening on port {port}");
+}
+
+fn main() {
+    println("Matching a Result:");
+    for input in ["8080", "", "eighty", "0", "99999"] {
+        match parse_port(input) {
+            .Ok(port) => println(f"  parse_port(\"{input}\") = {port}"),
+            .Err(e) => println(f"  parse_port(\"{input}\") failed: {e}"),
+        }
+    }
+    println("");
+    println("Recovering with handle:");
+    let port = parse_port("not a port") handle e {
+        println(f"  using the default because: {e}");
+        80
+    };
+    println(f"  port = {port}");
+    println("");
+    println("Propagating with ? (errors convert into ConfigError):");
+    let configs: Vec<Vec<string>> = [["host=localhost", "port=443"], ["host=localhost"], ["port=http"]];
+    for config in configs {
+        match configured_port(config) {
+            .Ok(p) => println(f"  port {p}"),
+            .Err(.Lookup(.Missing(key))) => println(f"  no {key} setting"),
+            .Err(e) => println(f"  bad config: {e}"),
+        }
+    }
+    println("");
+    println("Erasing to dyn Error with context:");
+    start_server(["port=8443"]) handle e {
+        println(f"  error: {e}");
+    };
+    start_server(["port=8o8o"]) handle e {
+        println(f"  error: {e}");
+    };
+}

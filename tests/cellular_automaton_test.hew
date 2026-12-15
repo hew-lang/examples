@@ -1,0 +1,32 @@
+// cellular_automaton_test.hew — Tests for algorithms/cellular_automaton.hew
+//
+// Run: hew test tests/cellular_automaton_test.hew
+
+import "../algorithms/cellular_automaton.hew";
+
+#[test]
+fn rule_110_grows_leftwards() {
+    let first = next_generation([false, false, false, true], 110);
+    assert(first == [false, false, true, true]);
+    assert(next_generation(first, 110) == [false, true, true, true]);
+}
+
+// Rule 90 sets each cell to the exclusive or of its two neighbours.
+#[test]
+fn rule_90_is_neighbour_xor() {
+    assert(next_generation([false, false, true, false, false], 90) == [false, true, false, true, false]);
+}
+
+#[test]
+fn rule_0_clears_every_cell() {
+    assert(next_generation([true, false, true, true], 0) == [false, false, false, false]);
+}
+
+// Rule 1 lights a cell only when it and both neighbours are dead, so it
+// shows that cells past either edge read as dead rather than wrapping.
+#[test]
+fn edges_read_as_dead() {
+    assert(next_generation([false, false], 1) == [true, true]);
+    assert(next_generation([false, true], 1) == [false, false]);
+    assert(next_generation([true, false, false], 1) == [false, false, true]);
+}

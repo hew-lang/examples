@@ -1,0 +1,45 @@
+// graph_search_test.hew — Tests for algorithms/graph_search.hew
+//
+// Run: hew test tests/graph_search_test.hew
+
+import "../algorithms/graph_search.hew";
+
+// top depends on left and right, which both depend on base.
+fn diamond() -> DepGraph {
+    dep_graph([("top", ["left", "right"]), ("left", ["base"]), ("right", ["base"])])
+}
+
+#[test]
+fn transitive_deps_visit_each_package_once() {
+    assert(transitive_deps(diamond(), "top") == ["base", "left", "right"]);
+    assert(transitive_deps(diamond(), "base").is_empty());
+}
+
+#[test]
+fn unknown_packages_have_no_dependencies_or_chain() {
+    assert(transitive_deps(diamond(), "missing").is_empty());
+    assert(dependency_chain(diamond(), "missing", "base").is_none());
+}
+
+#[test]
+fn dependency_chain_is_shortest_or_none() {
+    let graph = dep_graph([("a", ["b", "c"]), ("b", ["d"]), ("d", ["e"]), ("c", ["e"])]);
+    assert(dependency_chain(graph, "a", "e") == .Some(["a", "c", "e"]));
+    assert(dependency_chain(graph, "e", "a").is_none());
+    assert(dependency_chain(graph, "a", "a") == .Some(["a"]));
+}
+
+#[test]
+fn build_waves_put_dependencies_first() {
+    let waves = build_waves(diamond()).expect("a diamond has no cycle");
+    assert(waves == [["base"], ["left", "right"], ["top"]]);
+}
+
+#[test]
+fn build_waves_name_the_cycle() {
+    let graph = dep_graph([("app", ["lib"]), ("lib", ["util"]), ("util", ["lib"])]);
+    match build_waves(graph) {
+        .Ok(_) => assert(false, "a cycle cannot have a build order"),
+        .Err(.Cycle(packages)) => assert(packages == ["lib", "util", "lib"]),
+    }
+}

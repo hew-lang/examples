@@ -1,0 +1,177 @@
+// union_find.hew — Disjoint sets with path compression, and Kruskal's algorithm
+//
+// A union-find (disjoint-set) structure tracks which items belong together as
+// groups merge. Items are the numbers 0..n, and each one points at a parent;
+// following parents leads to the group's root, which names the group.
+// Two tricks keep the trees almost flat, so each operation is close to O(1):
+//   - union by size: the smaller tree hangs under the larger one's root
+//   - path compression: `find` points every item it passes straight at the root
+//
+// Index arrays are the point of this structure, so it is written with them.
+// The demos then put names on top:
+//   - Kruskal's minimum spanning tree: connect a set of towns with the least
+//     cable, taking the cheapest links that join two separate groups
+//   - counting the groups left after a list of pairwise connections
+//
+// Hew features: a record with `var self` methods over Vec fields,
+//   `sort.sort_by` with a record comparator, HashMap for name-to-index
+//   lookup, `bool` results that say whether a union changed anything.
+// Run: hew run data-structures/union_find.hew
+// Output: each union and the groups left, two connectivity checks, the
+//   Kruskal cable list with its total cost, then the friend-circle count.
+// Tests: hew test tests/union_find_test.hew
+
+import std.sort;
+
+pub type DisjointSets {
+    parent: Vec<i64>;
+    size: Vec<i64>;
+    groups: i64;
+}
+
+impl DisjointSets {
+    // n separate groups of one item each.
+    package fn new(n: i64) -> DisjointSets {
+        var parent: Vec<i64> = [];
+        for i in 0..n {
+            parent.push(i);
+        }
+        DisjointSets { parent, size: [1; n], groups: n }
+    }
+
+    // The root of `item`'s group. A second pass points every item on the way
+    // directly at that root, so the next lookup is one step.
+    package fn find(var self, item: i64) -> i64 {
+        var root = item;
+        while self.parent[root] != root {
+            root = self.parent[root];
+        }
+        var current = item;
+        while current != root {
+            let next = self.parent[current];
+            self.parent[current] = root;
+            current = next;
+        }
+        root
+    }
+
+    // Merges the groups of `a` and `b`. Returns false when they were already
+    // in the same group, which is how Kruskal's algorithm spots a cycle.
+    package fn union(var self, a: i64, b: i64) -> bool {
+        let root_a = self.find(a);
+        let root_b = self.find(b);
+        if root_a == root_b {
+            return false;
+        }
+        let (big, small) = match self.size[root_a] >= self.size[root_b] {
+            true => (root_a, root_b),
+            false => (root_b, root_a),
+        };
+        self.parent[small] = big;
+        self.size[big] += self.size[small];
+        self.groups -= 1;
+        true
+    }
+
+    package fn connected(var self, a: i64, b: i64) -> bool {
+        self.find(a) == self.find(b)
+    }
+
+    package fn group_size(var self, item: i64) -> i64 {
+        let root = self.find(item);
+        self.size[root]
+    }
+}
+
+// Gives each distinct name an index in first-seen order.
+fn index_names(names: Vec<string>) -> HashMap<string, i64> {
+    var index: HashMap<string, i64> = HashMap.new();
+    for name in names {
+        if !index.contains_key(name) {
+            index.insert(name, index.len());
+        }
+    }
+    index
+}
+
+// --- Kruskal's minimum spanning tree ---
+
+pub type Cable {
+    from: string;
+    to: string;
+    cost: i64;
+}
+
+// Cheapest first: a cable is kept only if it joins two separate groups.
+// Taking it can never be wrong, and a cable inside one group would close a
+// loop. Ties keep their input order because `sort_by` is stable. Towns that
+// no cable can join stay in separate groups: the result is then a spanning
+// forest, one tree per group.
+pub fn spanning_cables(cables: Vec<Cable>) -> Vec<Cable> {
+    var towns: Vec<string> = [];
+    for cable in cables {
+        towns.push(cable.from);
+        towns.push(cable.to);
+    }
+    let index = index_names(towns);
+    var sets = DisjointSets.new(index.len());
+    var chosen: Vec<Cable> = [];
+    for cable in sort.sort_by(cables, |a, b| a.cost < b.cost) {
+        if sets.union(index[cable.from], index[cable.to]) {
+            chosen.push(cable);
+        }
+    }
+    chosen
+}
+
+// How many separate groups remain once every pair is joined. Someone who
+// appears only in `friendships` still counts.
+pub fn count_groups(people: Vec<string>, friendships: Vec<(string, string)>) -> i64 {
+    var everyone = people;
+    for (a, b) in friendships {
+        everyone.push(a);
+        everyone.push(b);
+    }
+    let index = index_names(everyone);
+    var sets = DisjointSets.new(index.len());
+    for (a, b) in friendships {
+        sets.union(index[a], index[b]);
+    }
+    sets.groups
+}
+
+fn main() {
+    println("Disjoint sets over 0..8:");
+    var sets = DisjointSets.new(8);
+    for (a, b) in [(0, 1), (2, 3), (1, 3), (4, 5), (3, 0), (6, 7), (5, 7)] {
+        let merged = sets.union(a, b);
+        println(f"  union({a}, {b}): merged {merged}, {sets.groups} groups left");
+    }
+    println(f"  connected(0, 2): {sets.connected(0, 2)}, connected(0, 4): {sets.connected(0, 4)}");
+    println(f"  group sizes: 0 -> {sets.group_size(0)}, 6 -> {sets.group_size(6)}");
+    println("");
+    println("Kruskal: the cheapest cable network joining every town");
+    let cables = [
+        // the road map from priority_queue.hew, priced as cable runs
+        Cable { from: "Ashby", to: "Brook", cost: 7 },
+        Cable { from: "Ashby", to: "Cedar", cost: 9 },
+        Cable { from: "Ashby", to: "Fenwick", cost: 14 },
+        Cable { from: "Brook", to: "Cedar", cost: 10 },
+        Cable { from: "Brook", to: "Dunmore", cost: 15 },
+        Cable { from: "Cedar", to: "Dunmore", cost: 11 },
+        Cable { from: "Cedar", to: "Fenwick", cost: 2 },
+        Cable { from: "Dunmore", to: "Elgin", cost: 6 },
+        Cable { from: "Elgin", to: "Fenwick", cost: 9 },
+    ];
+    let network = spanning_cables(cables);
+    var total = 0;
+    for cable in network {
+        println(f"  {cable.from} - {cable.to}: {cable.cost}");
+        total += cable.cost;
+    }
+    println(f"  {network.len()} cables, total cost {total}");
+    println("");
+    let people = ["Ana", "Ben", "Cy", "Dee", "Eli", "Fay", "Gus"];
+    let friendships = [("Ana", "Ben"), ("Cy", "Dee"), ("Ben", "Dee"), ("Fay", "Gus")];
+    println(f"Friend circles among {people.len()} people: {count_groups(people, friendships)}");
+}

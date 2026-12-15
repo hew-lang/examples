@@ -1,0 +1,43 @@
+// Count the lines in a UTF-8 text file.
+// Optionally save the summary in a new output directory.
+// Run: hew run applications/file-io.hew -- applications/README.md
+
+import std.fs;
+import std.os;
+import std.path;
+import std.io.scanner;
+
+type Summary {
+    lines: i64;
+    longest: string;
+}
+
+fn summarize(input: string) -> Summary fails dyn Error {
+    let text = fs.read(input)?;
+    var summary = Summary { lines: 0, longest: "" };
+    for line in scanner.lines(text) {
+        summary.lines += 1;
+        if line.len() > summary.longest.len() {
+            summary.longest = line;
+        }
+    }
+    summary
+}
+
+fn main() fails dyn Error {
+    let args = os.args();
+    let input = args.get(1) else {
+        println("Usage: file-io INPUT [NEW_REPORT_DIRECTORY]");
+        return;
+    };
+    let summary = summarize(input)?;
+    let report = f"{summary.lines} lines; longest line: {summary.longest}";
+    println(report);
+    if let .Some(directory) = args.get(2) {
+        // An existing directory belongs to its caller. Create ours before writing.
+        fs.mkdir(directory)?;
+        let output = path.combine(directory, "summary.txt");
+        fs.write_atomic(output, f"{report}\n".to_bytes())?;
+        println(f"Saved {output}");
+    }
+}

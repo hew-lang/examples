@@ -1,0 +1,65 @@
+// fizzbuzz_patterns.hew — FizzBuzz, a diamond, and a multiplication table
+//
+// A beginner-friendly tour of control flow and text output. Each piece builds
+// its text in a small function that returns strings, and `main` only prints,
+// which keeps the logic easy to test.
+//
+// Hew features: `match` on a tuple of remainders, inclusive and reversed
+//   ranges, `.repeat()` for runs of characters, `Vec<string>.join`, and
+//   `.pad_left` for right-aligned columns.
+// Run: hew run algorithms/fizzbuzz_patterns.hew
+// Tests: hew test tests/fizzbuzz_patterns_test.hew
+
+import std.string;
+
+pub fn fizzbuzz_word(n: i64) -> string {
+    match (n % 3, n % 5) {
+        (0, 0) => "FizzBuzz",
+        (0, _) => "Fizz",
+        (_, 0) => "Buzz",
+        _ => f"{n}",
+    }
+}
+
+// Row `row` holds 2 * row + 1 stars, indented to centre them on the widest row.
+fn diamond_row(half: i64, row: i64) -> string {
+    " ".repeat(half - row) + "*".repeat(2 * row + 1)
+}
+
+// Rows grow from one star to the widest, then shrink back. The bottom half
+// mirrors the top without repeating the widest row.
+pub fn diamond(half: i64) -> Vec<string> {
+    var rows: Vec<string> = [];
+    for row in 0..=half {
+        rows.push(diamond_row(half, row));
+    }
+    for row in (0..half).rev() {
+        rows.push(diamond_row(half, row));
+    }
+    rows
+}
+
+pub fn multiplication_table(size: i64) -> Vec<string> {
+    var rows: Vec<string> = [];
+    for row in 1..=size {
+        var line = "";
+        for col in 1..=size {
+            line += f"{row * col}".pad_left(4, ' ');
+        }
+        rows.push(line);
+    }
+    rows
+}
+
+fn main() {
+    println("=== FizzBuzz & Patterns ===");
+    println("--- FizzBuzz 1..20 ---");
+    for n in 1..=20 {
+        println(fizzbuzz_word(n));
+    }
+    println("--- Diamond ---");
+    println(diamond(4).join("\n"));
+    println("--- 9x9 Multiplication Table ---");
+    println(multiplication_table(9).join("\n"));
+    println("Done.");
+}

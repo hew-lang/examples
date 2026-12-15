@@ -1,0 +1,207 @@
+// graph_search.hew — Depth-first, breadth-first and topological order
+//
+// A package manager's dependency graph, searched three classic ways:
+//   - depth-first search with an explicit stack: everything a package pulls in
+//   - breadth-first search with a queue: the shortest chain of dependencies
+//     from one package to another, rebuilt from parent links
+//   - Kahn's topological sort: a build order in waves, where every package in
+//     a wave can build in parallel once the earlier waves are done
+//
+// A cycle makes a build order impossible. `build_waves` fails with a
+// `BuildError` that names one concrete cycle instead of just saying "stuck".
+//
+// Hew features: records and HashMap/HashSet adjacency, `Option` for "no
+//   path", `-> T fails E` with an error enum that implements `Display` and
+//   `Error`, `match` on the `Result`, spread to extend a list, sorted output
+//   for deterministic order.
+// Run: hew run algorithms/graph_search.hew
+// Output: the dependencies of three packages, three dependency chains, the
+//   build waves, then the cycle error once a cycle is added.
+// Tests: hew test tests/graph_search_test.hew
+
+import std.iter;
+
+import std.sort;
+
+// Each package maps to the packages it depends on. Every package named
+// anywhere is a key, so leaf packages map to an empty list.
+pub type DepGraph {
+    deps: HashMap<string, Vec<string>>;
+}
+
+pub fn dep_graph(entries: Vec<(string, Vec<string>)>) -> DepGraph {
+    var deps: HashMap<string, Vec<string>> = HashMap.new();
+    for (pkg, needs) in entries {
+        for dep in needs {
+            if !deps.contains_key(dep) {
+                deps.insert(dep, []);
+            }
+        }
+        deps.insert(pkg, needs);
+    }
+    DepGraph { deps }
+}
+
+// --- Depth-first: everything a package pulls in ---
+
+pub fn transitive_deps(graph: DepGraph, root: string) -> Vec<string> {
+    var seen: HashSet<string> = HashSet.new();
+    var stack = [root];
+    while !stack.is_empty() {
+        let pkg = stack.pop();
+        for dep in graph.deps.get(pkg) ?? [] {
+            if seen.insert(dep) {
+                stack.push(dep);
+            }
+        }
+    }
+    sort.sort(seen.to_vec())
+}
+
+// --- Breadth-first: the shortest chain from one package to another ---
+
+// The queue is a Vec read from a moving head, so each package is visited once,
+// in order of distance from `from`. The first time `to` is reached, its parent
+// links spell out a shortest chain.
+pub fn dependency_chain(graph: DepGraph, from: string, to: string) -> Option<Vec<string>> {
+    var parent: HashMap<string, string> = HashMap.new();
+    var queue = [from];
+    var head = 0;
+    while head < queue.len() {
+        let pkg = queue[head];
+        head += 1;
+        if pkg == to {
+            return .Some(chain_to(parent, from, to));
+        }
+        for dep in graph.deps.get(pkg) ?? [] {
+            if dep != from && !parent.contains_key(dep) {
+                parent.insert(dep, pkg);
+                queue.push(dep);
+            }
+        }
+    }
+    .None
+}
+
+fn chain_to(parent: HashMap<string, string>, from: string, to: string) -> Vec<string> {
+    var chain = [to];
+    var pkg = to;
+    while pkg != from {
+        pkg = parent[pkg];
+        chain.push(pkg);
+    }
+    sort.reverse(chain)
+}
+
+// --- Kahn's algorithm: a build order in parallel waves ---
+
+pub enum BuildError {
+    Cycle(Vec<string>);
+}
+
+impl Display for BuildError {
+    fn fmt(self) -> string {
+        match self {
+            .Cycle(packages) => f"dependency cycle: {packages.join(" -> ")}",
+        }
+    }
+}
+
+impl Error for BuildError {}
+
+pub fn build_waves(graph: DepGraph) -> Vec<Vec<string>> fails BuildError {
+    // How many unbuilt dependencies each package waits on, and who waits on it.
+    var waiting: HashMap<string, i64> = HashMap.new();
+    var dependents: HashMap<string, Vec<string>> = HashMap.new();
+    for (pkg, needs) in graph.deps {
+        waiting.insert(pkg, needs.len());
+        for dep in needs {
+            var users = dependents.get(dep) ?? [];
+            users.push(pkg);
+            dependents.insert(dep, users);
+        }
+    }
+    var waves: Vec<Vec<string>> = [];
+    var ready = sort.sort(graph.deps.keys().filter(|p| waiting[p] == 0));
+    var built = 0;
+    while !ready.is_empty() {
+        var unblocked: Vec<string> = [];
+        for pkg in ready {
+            for user in dependents.get(pkg) ?? [] {
+                let left = waiting[user] - 1;
+                waiting.insert(user, left);
+                if left == 0 {
+                    unblocked.push(user);
+                }
+            }
+        }
+        built += ready.len();
+        waves.push(ready);
+        ready = sort.sort(unblocked);
+    }
+    if built < graph.deps.len() {
+        return error .Cycle(cycle_among(graph, waiting));
+    }
+    waves
+}
+
+// Every package left waiting has at least one dependency that is also still
+// waiting, so following such dependencies from any of them must eventually
+// revisit a package. The path from that package's first visit is a cycle.
+fn cycle_among(graph: DepGraph, waiting: HashMap<string, i64>) -> Vec<string> {
+    let stuck = sort.sort(graph.deps.keys().filter(|p| waiting[p] > 0));
+    var path = [stuck[0]];
+    var position: HashMap<string, i64> = HashMap.new();
+    position.insert(stuck[0], 0);
+    loop {
+        let current = path[path.len() - 1];
+        let still_waiting = graph.deps[current].iter().find(|d| waiting[d] > 0);
+        let next = still_waiting.expect("a stuck package waits on another");
+        if let .Some(start) = position.get(next) {
+            return [..path[start..], next];
+        }
+        position.insert(next, path.len());
+        path.push(next);
+    }
+}
+
+fn show_waves(graph: DepGraph) {
+    match build_waves(graph) {
+        .Ok(waves) => {
+            for (i, wave) in iter.enumerate(waves.iter()) {
+                println(f"  wave {i + 1}: {wave.join(", ")}");
+            }
+        }
+        .Err(e) => println(f"  cannot build: {e}"),
+    }
+}
+
+fn main() {
+    let packages = [
+        // each package, then the packages it depends on
+        ("app", ["web", "db", "log"]),
+        ("web", ["http", "json", "log"]),
+        ("db", ["pool", "log"]),
+        ("http", ["net"]),
+        ("pool", ["net"]),
+    ];
+    let graph = dep_graph(packages);
+    println("Depth-first: everything a package pulls in");
+    for root in ["app", "db", "json"] {
+        println(f"  {root}: {transitive_deps(graph, root):?}");
+    }
+    println("");
+    println("Breadth-first: the shortest dependency chain");
+    for (from, to) in [("app", "net"), ("web", "log"), ("json", "app")] {
+        match dependency_chain(graph, from, to) {
+            .Some(chain) => println(f"  {from} to {to}: {chain.join(" -> ")}"),
+            .None => println(f"  {from} to {to}: no chain"),
+        }
+    }
+    println("");
+    println("Build order:");
+    show_waves(graph);
+    println("");
+    println("Build order after net starts depending on web:");
+    show_waves(dep_graph([..packages, ("net", ["web"])]));
+}

@@ -1,0 +1,151 @@
+// cli-argparse.hew — Command-line parsing with `std.cli` and typed errors
+//
+// `site` is a git-style tool with two subcommands: `build` renders pages and
+// `serve` serves them. `std.cli` does the tokenizing (long and short options,
+// `--name=value`, flag clusters, `--`, generated `--help`); this file declares
+// the schema, turns the parsed matches into a typed `Request`, and adds the
+// checks the schema cannot express, such as a port range. For the same
+// approach in a complete tool, see applications/grep.hew.
+//
+// Hew features:
+//   - `cli.command` with `cli.flag`, `cli.option`, `cli.integer`,
+//     `cli.choice`, positionals and subcommands
+//   - an `ArgError` enum whose `Cli` variant wraps `cli.ParseError`, so `?`
+//     converts the parser's error; `impl Display` for readable messages
+//   - `match` on the selected subcommand's name and on a choice's text
+//   - `??` for defaults, and `handle` to turn an error into an exit code
+// Run:
+//   hew run language/cli-argparse.hew                 sample command lines
+//   hew run language/cli-argparse.hew -- -v build -o out --mode=release a.md
+//   hew run language/cli-argparse.hew -- serve --help
+//   hew run language/cli-argparse.hew -- serve -p 70000     (exits 2)
+// Tests:  hew test tests/cli_argparse_test.hew
+import std.cli;
+
+import std.io;
+
+import std.os;
+
+const DEFAULT_PORT: i64 = 8000;
+
+const DEFAULT_OUTPUT: string = "public";
+
+pub enum Mode {
+    Debug;
+    Release;
+}
+
+// What the command line asks for, with every value checked and defaulted.
+pub enum Request {
+    Help(string);
+    Build { verbose: bool; output: string; mode: Mode; pages: Vec<string>; }
+    Serve { verbose: bool; port: i64; }
+}
+
+pub enum ArgError {
+    Cli(cli.ParseError);
+    PortOutOfRange(i64);
+    NoPages;
+}
+
+impl Display for ArgError {
+    fn fmt(self) -> string {
+        match self {
+            .Cli(e) => f"{e}",
+            .PortOutOfRange(port) => f"port {port} is outside 1..=65535",
+            .NoPages => "`build` needs at least one page",
+        }
+    }
+}
+
+impl Error for ArgError {}
+
+fn schema() -> cli.Command {
+    var site = cli.command("site", "Build and serve a static site");
+    site.argument(cli.flag("verbose", .Some("v"), "Report each step"));
+    var build = cli.command("build", "Render pages into the output directory");
+    build.argument(cli.option("output", .Some("o"), "DIR", f"Where to write pages (default {DEFAULT_OUTPUT})"));
+    build.argument(cli.choice("mode", .Some("m"), "MODE", "Build profile (default debug)", ["debug", "release"]));
+    build.positionals("PAGE");
+    var serve = cli.command("serve", "Serve the output directory over HTTP");
+    serve.argument(cli.integer("port", .Some("p"), "PORT", f"Port to listen on (default {DEFAULT_PORT})"));
+    site.subcommand(build);
+    site.subcommand(serve);
+    site
+}
+
+// Parse the arguments after the program name.
+pub fn parse(args: Vec<string>) -> Request fails ArgError {
+    let matches = match schema().parse(args)? {
+        .Help(text) => return .Help(text),
+        .Parsed(matches) => matches,
+    };
+    // Options given before the subcommand belong to the root.
+    let verbose = matches.root().flag("verbose");
+    let chosen = matches.selected();
+    match chosen.name {
+        "serve" => {
+            let port = chosen.integer("port") ?? DEFAULT_PORT;
+            if port < 1 || port > 65535 {
+                return error .PortOutOfRange(port);
+            }
+            .Serve { verbose, port }
+        }
+        "build" => {
+            if chosen.positionals.is_empty() {
+                return error .NoPages;
+            }
+            let mode = match chosen.value("mode") ?? "debug" {
+                "release" => Mode.Release,
+                _ => Mode.Debug,
+            };
+            .Build { verbose, output: chosen.value("output") ?? DEFAULT_OUTPUT, mode, pages: chosen.positionals }
+        }
+        other => return error .Cli(cli.ParseError.UnknownCommand("site", other)),
+    }
+}
+
+fn describe(request: Request) -> string {
+    match request {
+        .Help(text) => text.trim(),
+        .Build { verbose, output, mode, pages } => f"build {pages:?} into {output}/ ({mode:?}, verbose: {verbose})",
+        .Serve { verbose, port } => f"serve on port {port} (verbose: {verbose})",
+    }
+}
+
+// Parse a few command lines, valid and not, and show what each asks for.
+fn samples() {
+    let lines = [
+        // Root options come before the subcommand, its own options after.
+        "-v build -o out --mode=release index.md about.md",
+        "serve -p 8080",
+        "serve",
+        "serve --port 70000",
+        "serve --port eighty",
+        "build --mode fast index.md",
+        "build",
+        "deploy",
+    ];
+    for line in lines {
+        println(f"site {line}");
+        let request = parse(line.split(" ")) handle e {
+            println(f"  error: {e}");
+            continue;
+        };
+        println(f"  {describe(request)}");
+    }
+}
+
+fn main() -> i32 {
+    let args = os.args()[1..];
+    if args.is_empty() {
+        samples();
+        return 0;
+    }
+    let request = parse(args) handle e {
+        let _ = io.write_err(f"site: {e}\nTry `site --help`.\n");
+        return 2;
+    };
+    println(describe(request));
+    0
+}

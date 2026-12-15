@@ -1,0 +1,43 @@
+// four_pillars_test.hew — Tests for getting-started/four-pillars.hew: feed
+// decoding, the running statistics, and the Alarm's restart after a crash.
+//
+// Run: hew test tests/four_pillars_test.hew
+import std.failure;
+
+import "../getting-started/four-pillars.hew";
+
+#[test]
+fn decode_feed_counts_malformed_lines() {
+    let feed = decode_feed(["{\"station\":\"n\",\"celsius\":12}", "not json", "{\"station\":\"n\"}"]);
+    assert(feed.readings == [Reading { station: "n", celsius: 12 }]);
+    assert(feed.rejected == 2);
+}
+
+#[test]
+fn stats_track_extremes_and_alarms() {
+    let stats = spawn Stats;
+    stats.record(Reading { station: "a", celsius: 20 }, false).expect("stats is running");
+    stats.record(Reading { station: "b", celsius: -5 }, false).expect("stats is running");
+    stats.record(Reading { station: "c", celsius: 40 }, true).expect("stats is running");
+    let summary = stats.summary().expect("stats is running");
+    assert(summary == Summary { readings: 3, min_celsius: -5, max_celsius: 40, alarms: 1 });
+}
+
+#[test]
+fn station_restarts_the_alarm_and_keeps_the_stats() {
+    let station = spawn Station;
+    station.stats.record(Reading { station: "a", celsius: 20 }, false).expect("stats is running");
+    match station.alarm.check(Reading { station: "x", celsius: -300 }) {
+        .Err(.Trapped(info)) => {
+            assert(info.kind == failure.CrashKind.Fault);
+            assert(info.trap == .Some(failure.TrapKind.UserPanic));
+            assert(info.message == "impossible reading from x");
+        }
+        _ => panic("expected the actor crash"),
+    }
+    restarted(station.alarm);
+    assert(station.alarm.check(Reading { station: "a", celsius: 36 }) == .Ok(true));
+    assert(station.stats.summary().expect("stats is running").readings == 1);
+    stop(station);
+    stopped(station);
+}

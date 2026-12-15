@@ -1,0 +1,72 @@
+// periodic.hew — Timer-driven actors with #[every] and lifecycle hooks
+//
+// `#[every(d)]` on a zero-argument `receive fn` makes the runtime deliver that
+// message every `d` for as long as the actor lives. Each tick is an ordinary
+// message in the mailbox, so it never runs at the same time as another
+// handler: ticks and calls take turns on the same state with no locking.
+//
+// `#[on(start)]` runs once before the first message; `#[on(stop)]` runs once
+// after the actor is asked to stop and its queued messages have drained.
+//
+// The RateLimiter below accepts jobs at any speed but starts at most one per
+// tick. After `finish()` it drains what is left and then stops itself with
+// `stop(self)`; `main` waits for that with `stopped(limiter)`.
+//
+// For a timer that fires once and can be cancelled, see debounce.hew.
+//
+// Hew features: `#[every(d)]`, `#[on(start)]`, `#[on(stop)]`, `stop(self)`,
+// `stopped`.
+//
+// Run: hew run actors/periodic.hew
+//
+// Output: one job started per tick, then the limiter's stop line.
+
+actor RateLimiter {
+    var pending: Vec<string> = [];
+    var started: i64 = 0;
+    var finishing: bool = false;
+
+    #[on(start)]
+    fn begin() {
+        println("limiter: up, one job per 20ms");
+    }
+
+    receive fn submit(job: string) {
+        pending.push(job);
+    }
+
+    receive fn finish() {
+        finishing = true;
+    }
+
+    #[every(20ms)]
+    receive fn tick() {
+        if pending.is_empty() {
+            if finishing {
+                stop(self);
+            }
+            return;
+        }
+        let job = pending.remove(0);
+        started += 1;
+        println(f"limiter: job {started}, {job}");
+    }
+
+    #[on(stop)]
+    fn end() {
+        println(f"limiter: stopped after {started} jobs");
+    }
+}
+
+fn main() {
+    let limiter = spawn RateLimiter;
+    // Five jobs arrive at once; the limiter spreads them over five ticks.
+    for job in ["resize photo", "send email", "index page", "bill account", "archive log"] {
+        limiter.submit(job).expect("limiter is running");
+    }
+    limiter.finish().expect("limiter is running");
+
+    // Wait for the limiter to drain and stop itself.
+    stopped(limiter);
+    println("main: all jobs started");
+}

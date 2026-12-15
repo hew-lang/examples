@@ -1,0 +1,50 @@
+// backpressure_test.hew — Tests for actors/backpressure.hew: a full
+// `overflow fail` mailbox refuses and keeps the request for a retry, and a
+// full `coalesce` mailbox replaces queued readings by key.
+//
+// Run: hew test tests/backpressure_test.hew
+import "../actors/backpressure.hew";
+
+#[test]
+fn full_mailbox_refuses_then_retry_delivers() {
+    let printer = spawn Printer;
+    let release = hold_printer(printer);
+    let jobs = mailbox(printer);
+    assert(jobs.print(1).expect("submission is answered") == .Accepted);
+    assert(jobs.print(2).expect("submission is answered") == .Accepted);
+    let .Err(.Rejected(failure)) = jobs.print(3) else {
+        panic("a full mailbox must refuse the submission");
+    };
+    assert(failure.reason == .Full);
+    release.send(true).expect("printer is holding");
+    assert(printer.printed().expect("printer is running") == [1, 2]);
+    assert(failure.message.retry().expect("retry is answered") == .Accepted);
+    assert(printer.printed().expect("printer is running") == [1, 2, 3]);
+}
+
+#[test]
+fn rejecting_policy_refuses_a_completion_call() {
+    let printer = spawn Printer;
+    let release = hold_printer(printer);
+    let jobs = mailbox(printer);
+    jobs.print(1).expect("submission is answered");
+    jobs.print(2).expect("submission is answered");
+    let .Err(.Rejected(failure)) = policy(printer, on_full: .Reject).printed() else {
+        panic("a full mailbox must refuse the call");
+    };
+    assert(failure.reason == .Full);
+    release.send(true).expect("printer is holding");
+}
+
+#[test]
+fn coalescing_keeps_the_latest_reading_per_sensor() {
+    let gauge = spawn Gauge;
+    let release = hold_gauge(gauge);
+    let updates = mailbox(gauge);
+    updates.update("temp", 20).expect("submission is answered");
+    updates.update("wind", 5).expect("submission is answered");
+    assert(updates.update("temp", 21).expect("submission is answered") == .Accepted);
+    assert(updates.update("rain", 1).expect("submission is answered") == .Discarded);
+    release.send(true).expect("gauge is holding");
+    assert(gauge.applied().expect("gauge is running") == ["temp=21", "wind=5"]);
+}

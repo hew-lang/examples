@@ -1,0 +1,90 @@
+// request_response_test.hew — Tests for actors/request-response.hew: a
+// handler's declared error arrives as `ActorError.Failed`, and `From` turns
+// it into an `OrderError` that stops an order at its first refusal.
+//
+// Run: hew test tests/request_response_test.hew
+import "../actors/request-response.hew";
+
+fn stocked() -> Inventory {
+    let inventory = spawn Inventory;
+    inventory.restock("bolt", 40).expect("inventory is running");
+    inventory.restock("nut", 25).expect("inventory is running");
+    inventory
+}
+
+#[test]
+fn handler_errors_arrive_as_failed() {
+    let inventory = stocked();
+    assert(inventory.level("bolt") == .Ok(40));
+    assert(inventory.level("washer") == .Err(.Failed(.Unknown("washer"))));
+    let short = StockError.Short { item: "nut", wanted: 30, available: 25 };
+    assert(inventory.reserve("nut", 30) == .Err(.Failed(short)));
+}
+
+#[test]
+fn order_reserves_every_line() {
+    let inventory = stocked();
+    let lines = [OrderLine { item: "bolt", quantity: 10 }, OrderLine { item: "nut", quantity: 5 }];
+    assert(place_order(inventory, lines) == .Ok(15));
+    assert(inventory.level("bolt") == .Ok(30));
+    assert(inventory.level("nut") == .Ok(20));
+}
+
+#[test]
+fn order_stops_at_the_first_refusal_and_keeps_earlier_lines() {
+    let inventory = stocked();
+    let lines = [OrderLine { item: "nut", quantity: 5 }, OrderLine { item: "bolt", quantity: 50 }];
+    let refusal = StockError.Short { item: "bolt", wanted: 50, available: 40 };
+    assert(place_order(inventory, lines) == .Err(.Rejected(refusal)));
+    assert(inventory.level("nut") == .Ok(20));
+}
+
+#[test]
+fn order_against_a_stopped_inventory_is_unavailable() {
+    let inventory = stocked();
+    stop(inventory);
+    stopped(inventory);
+    let .Err(.Unavailable(.Dead)) = place_order(inventory, [OrderLine { item: "nut", quantity: 1 }]) else {
+        panic("a dead inventory must surface as Unavailable");
+    };
+}
+
+#[test]
+fn concurrent_asks_each_keep_their_reply() {
+    let inventory = stocked();
+    let prices = spawn PriceList;
+    let stock_task = fork inventory.level("nut");
+    let price_task = fork prices.price("nut");
+    assert((await stock_task) == .Ok(25));
+    assert((await price_task) == .Ok(5));
+}
+
+#[test]
+fn invalid_quantities_leave_stock_unchanged() {
+    let inventory = stocked();
+    for quantity in [-1, 0] {
+        assert(inventory.reserve("bolt", quantity) == .Err(.Failed(.InvalidQuantity(quantity))));
+        assert(inventory.restock("bolt", quantity) == .Err(.Failed(.InvalidQuantity(quantity))));
+    }
+    assert(inventory.level("bolt") == .Ok(40));
+}
+
+#[test]
+fn an_overflowing_restock_preserves_the_existing_count() {
+    let inventory = stocked();
+    assert(inventory.restock("bolt", 9223372036854775807) == .Err(.Failed(.CapacityExceeded)));
+    assert(inventory.level("bolt") == .Ok(40));
+}
+
+#[test]
+fn a_line_that_would_overflow_the_order_stays_in_stock() {
+    let inventory = spawn Inventory;
+    let limit: i64 = 9223372036854775807;
+    inventory.restock("bolt", limit).expect("stock fits");
+    inventory.restock("nut", 1).expect("stock fits");
+    let lines = [OrderLine { item: "bolt", quantity: limit }, OrderLine { item: "nut", quantity: 1 }];
+    assert(place_order(inventory, lines) == .Err(.TooManyUnits));
+    assert(inventory.level("bolt") == .Ok(0));
+    assert(inventory.level("nut") == .Ok(1));
+    assert(place_order(inventory, [OrderLine { item: "nut", quantity: -1 }]) == .Err(.Rejected(.InvalidQuantity(-1))));
+}

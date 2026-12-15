@@ -1,0 +1,22 @@
+// collections_test.hew — Tests for language/collections.hew, imported
+// directly.
+//
+// Run: hew test tests/collections_test.hew
+import "../language/collections.hew";
+
+#[test]
+fn word_counts_tallies_each_word() {
+    let counts = word_counts("the cat saw the other cat and the dog");
+    assert(counts.len() == 6);
+    assert(counts.get("the") == .Some(3));
+    assert(counts.get("cat") == .Some(2));
+    assert(counts.get("fish").is_none());
+}
+
+#[test]
+fn group_by_length_keeps_each_groups_input_order() {
+    let groups = group_by_length(["fig", "pear", "yam", "plum"]);
+    assert(groups.len() == 2);
+    assert(groups[3] == ["fig", "yam"]);
+    assert(groups[4] == ["pear", "plum"]);
+}

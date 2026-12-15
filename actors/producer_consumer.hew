@@ -1,0 +1,70 @@
+// producer_consumer.hew — A consumer pulling a stream from a producer actor
+//
+// `receive gen fn` turns an actor handler into a stream: each `yield` hands
+// one item across the actor boundary, and the consumer reads it with an
+// ordinary `for` loop that waits for each item. The stream between the two
+// actors is bounded, so a fast producer can run only a few items ahead before
+// it waits for the consumer: backpressure comes with the construct.
+//
+// Here a Sensor produces readings and an Averager consumes them. Each keeps
+// its own state across batches: the Sensor remembers how far along its
+// sequence it is, because writes to actor fields inside a `receive gen fn`
+// persist, and the Averager keeps a running total.
+//
+// Hew features: `receive gen fn`, `yield` across an actor boundary, `for`
+// over an actor stream, actor state updated inside a stream and kept between
+// calls.
+//
+// Run: hew run actors/producer_consumer.hew
+//
+// Output: each reading with the running total, batch counts, then the mean.
+
+actor Sensor {
+    var taken: i64 = 0;
+
+    // Yields the next `how_many` readings, continuing where the last stream
+    // stopped. The values are a deterministic stand-in for real measurements.
+    receive gen fn readings(how_many: i64) -> i64 {
+        for _ in 0..how_many {
+            yield 20 + (taken * 37) % 11;
+            taken += 1;
+        }
+    }
+}
+
+actor Averager {
+    var total: i64 = 0;
+    var count: i64 = 0;
+
+    // Pulls `wanted` readings from the sensor, one at a time.
+    receive fn drain(source: Sensor, wanted: i64) -> i64 {
+        for value in source.readings(wanted) {
+            total += value;
+            count += 1;
+            println(f"  reading {count}: {value} (running total {total})");
+        }
+        count
+    }
+
+    receive fn mean() -> Option<f64> {
+        if count == 0 {
+            return .None;
+        }
+        .Some(total as f64 / count as f64)
+    }
+}
+
+fn main() {
+    let sensor = spawn Sensor;
+    let averager = spawn Averager;
+    println("first batch:");
+    var so_far = averager.drain(sensor, 4).expect("averager is running");
+    println(f"consumed {so_far} readings");
+    println("second batch:");
+    so_far = averager.drain(sensor, 3).expect("averager is running");
+    println(f"consumed {so_far} readings in total");
+    match averager.mean().expect("averager is running") {
+        .Some(mean) => println(f"mean reading: {mean}"),
+        .None => println("no readings"),
+    }
+}

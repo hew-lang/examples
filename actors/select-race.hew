@@ -1,0 +1,76 @@
+// select-race.hew — First of several: `select` and `race`
+//
+//   select { x from source => .., after d => .. }
+//       waits for whichever source finishes first and runs that arm. A
+//       source is an actor call, a forked task, or a stream `recv()`;
+//       `after` is a timer. Losing actor calls are withdrawn or their late
+//       replies discarded.
+//   race [a(), b()]
+//       starts every operand and yields a task for the first to complete;
+//       the losers are cancelled and cleaned up before it is ready.
+//
+// Joining all of them instead is batch `fork`, `await fork (a(), b())`: see
+// structured-concurrency.hew, and fan_out_fan_in.hew for it at work.
+//
+// The replicas sleep to simulate network latency. The delays are far apart,
+// so each winner is the same on every run.
+//
+// Hew features: `select` over actor calls, `after` deadlines, `race`.
+//
+// Run: hew run actors/select-race.hew
+//
+// Output: the first reply, the deadline's fallback, then the race and its
+// winner.
+//
+// Tests: hew test tests/select_race_test.hew
+
+pub actor Replica {
+    let name: string;
+    let latency: duration;
+
+    receive fn lookup(key: string) -> string {
+        sleep(latency);
+        f"{key}@{name}"
+    }
+}
+
+pub fn quote(source: string, delay: duration, cents: i64) -> string {
+    sleep(delay);
+    println(f"  {source} answered");
+    f"{cents}c from {source}"
+}
+
+// Asks two replicas for `key`; the first reply wins. Each actor-call arm
+// binds the call's full `Result`, so a failed reply is handled, not lost.
+pub fn first_reply(a: Replica, b: Replica, key: string) -> string {
+    select {
+        reply from a.lookup(key) => reply handle error { f"lookup failed: {error}" },
+        reply from b.lookup(key) => reply handle error { f"lookup failed: {error}" },
+    }
+}
+
+// Gives up on `replica` once `limit` has passed.
+pub fn lookup_within(replica: Replica, key: string, limit: duration) -> string {
+    select {
+        reply from replica.lookup(key) => reply handle error { f"lookup failed: {error}" },
+        after limit => f"timed out after {limit.millis()}ms",
+    }
+}
+
+// race returns a task for the first operand to finish; `await` it. The slow
+// supplier is cancelled, so it never prints that it answered.
+pub fn quickest_quote() -> string {
+    await race [
+        quote("slow supplier", 200ms, 40),
+        quote("fast supplier", 10ms, 42),
+    ]
+}
+
+fn main() {
+    let near = spawn Replica { name: "near", latency: 5ms };
+    let far = spawn Replica { name: "far", latency: 300ms };
+    println(f"select, first reply: {first_reply(near, far, "user:7")}");
+    println(f"select with deadline: {lookup_within(far, "user:8", 50ms)}");
+    println("race:");
+    println(f"  quickest quote: {quickest_quote()}");
+}

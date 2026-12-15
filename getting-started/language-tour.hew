@@ -1,0 +1,28 @@
+// Print the stations that reported a temperature below freezing.
+// Run: hew run getting-started/language-tour.hew
+
+pub type Reading {
+    station: string;
+    celsius: i64;
+}
+
+fn main() {
+    let readings = [
+        Reading { station: "Airport", celsius: -3 },
+        Reading { station: "Museum", celsius: 4 },
+        Reading { station: "Harbour", celsius: 0 },
+    ];
+    for station in frost_warnings(readings) {
+        println(f"Frost warning at {station}");
+    }
+}
+
+pub fn frost_warnings(readings: Vec<Reading>) -> Vec<string> {
+    var stations: Vec<string> = [];
+    for reading in readings {
+        if reading.celsius < 0 {
+            stations.push(reading.station);
+        }
+    }
+    stations
+}

@@ -1,0 +1,60 @@
+// type-inference.hew — Where Hew infers types, and where you write them
+//
+// Most annotations are optional; this file shows where inference reaches and
+// the few places it cannot.
+//
+// Hew features:
+//   - literals default to i64 / f64; annotate only for other widths
+//   - closure parameter types inferred from the function they are passed to
+//   - the expected type selecting `.Some` / `.None` / enum variants
+//   - generic type arguments inferred from arguments or from later use
+//   - the cases that need an annotation: an empty Vec, a bare `.None`
+// Run:    hew run language/type-inference.hew
+fn apply(f: fn(i64, i64) -> i64, a: i64, b: i64) -> i64 {
+    f(a, b)
+}
+
+fn first_or<T: Clone>(items: Vec<T>, fallback: T) -> T {
+    items.get(0) ?? fallback
+}
+
+fn empty<T>() -> Vec<T> {
+    []
+}
+
+fn evens_below(n: i64) -> Vec<i64> {
+    var out = empty(); // T = i64, from how `out` is used and returned
+    for i in 0..n {
+        if i % 2 == 0 {
+            out.push(i);
+        }
+    }
+    out
+}
+
+fn main() {
+    // Literal defaults, and an explicit narrower width.
+    let count = 3; // i64
+    let ratio = 0.5; // f64
+    let small: u8 = 200;
+    println(f"count={count} ratio={ratio} small={small}");
+
+    // `x` and `y` are i64 because `apply` says so.
+    println(f"sum={apply(|x, y| x + y, 3, 4)} product={apply(|x, y| x * y, 3, 4)}");
+    let remainder = apply(|x, y| {
+        let q = x / y;
+        x - q * y
+    }, 17, 5);
+    println(f"17 mod 5 = {remainder}");
+
+    // T inferred from the arguments.
+    println(f"first_or: {first_or([10, 20], 0)} {first_or(["a"], "none")}");
+
+    // T inferred from later use inside `evens_below`.
+    println(f"evens_below(9) = {evens_below(9):?}");
+
+    // An empty collection or a bare `.None` has nothing to infer from.
+    let names: Vec<string> = [];
+    let missing: Option<i64> = .None;
+    println(f"first_or(empty) = {first_or(names, "nobody")}, missing = {missing:?}");
+}

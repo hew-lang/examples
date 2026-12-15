@@ -1,0 +1,47 @@
+// circuit_breaker_test.hew — Tests for the machine in
+// machines/circuit_breaker.hew, stepped directly with no actors involved.
+//
+// Run: hew test tests/circuit_breaker_test.hew
+import "../machines/circuit_breaker.hew";
+
+// Feed `events` to a fresh breaker and return where it ends up.
+fn run(events: Vec<CircuitBreaker.Event>) -> CircuitBreaker {
+    var breaker: CircuitBreaker = .Closed { failures: 0 };
+    for event in events {
+        let _ = breaker.step(event).expect("machine event settles within its transition limit");
+    }
+    breaker
+}
+
+#[test]
+fn failures_below_the_threshold_are_counted() {
+    assert(run([.Failure, .Failure]) == .Closed { failures: 2 });
+}
+
+#[test]
+fn a_success_clears_the_count() {
+    assert(run([.Failure, .Failure, .Success, .Failure]) == .Closed { failures: 1 });
+}
+
+#[test]
+fn the_third_failure_trips_and_reports_it() {
+    var breaker = run([.Failure, .Failure]);
+    let report = breaker.step(.Failure).expect("machine event settles within its transition limit");
+    assert(breaker == .Open);
+    let expected: Vec<CircuitBreakerOutput> = [.Tripped { failures: 3 }];
+    assert(report.outputs == expected);
+}
+
+#[test]
+fn results_while_open_match_no_rule() {
+    var breaker = run([.Failure, .Failure, .Failure]);
+    let report = breaker.step(.Success).expect("machine event settles within its transition limit");
+    assert(breaker == .Open);
+    assert(report.disposition == .Ignored);
+}
+
+#[test]
+fn the_probe_decides() {
+    assert(run([.Failure, .Failure, .Failure, .Timeout, .Success]) == .Closed { failures: 0 });
+    assert(run([.Failure, .Failure, .Failure, .Timeout, .Failure]) == .Open);
+}

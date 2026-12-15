@@ -1,0 +1,213 @@
+// circuit_breaker.hew — A circuit breaker guarding a flaky service
+//
+// When a dependency starts failing, hammering it with requests helps
+// nobody. A circuit breaker counts consecutive failures and, past a
+// threshold, "opens": calls fail fast without touching the service. After a
+// cool-down it lets one probe request through, and that probe decides
+// whether to close again or stay open.
+//
+//   Closed   --Failure (count reaches THRESHOLD)--> Open      emits Tripped
+//   Open     --Timeout-->                          HalfOpen
+//   HalfOpen --Success-->                          Closed    emits Recovered
+//   HalfOpen --Failure-->                          Open      emits Tripped
+//
+// The rules are a pure `machine`; the `Guard` actor owns one, forwards
+// calls to the `Inventory` actor, feeds each outcome to the machine, and
+// arms a timer when the machine reports `Tripped`. The machine decides, the
+// actor acts.
+//
+// Hew features: a `machine` with a fielded state, a `const` parameter, `when`
+//   guards and typed `emits`; a machine as actor state; an actor-owned
+//   one-shot timer (`mailbox(self, after: d)`); `fails` across actor calls
+//   with `ActorError.Failed`
+// Run:    hew run machines/circuit_breaker.hew
+// Output: one line per request, with the breaker's transitions and timer
+//   notes indented above it; deterministic because main sleeps well past
+//   each cool-down
+// Tests:  hew test tests/circuit_breaker_test.hew
+pub machine CircuitBreaker<const THRESHOLD: usize = 3> {
+    events {
+        Success;
+        Failure;
+        Timeout;
+    }
+
+    emits {
+        Tripped { failures: usize; }
+        Recovered;
+    }
+
+    state Closed { failures: usize; }
+    state Open;
+    state HalfOpen;
+
+    // Any success while closed clears the failure count.
+    on Success: Closed => Closed { failures: 0 }
+    on Failure: Closed => Open when state.failures + 1 >= THRESHOLD {
+        emit Tripped { failures: state.failures + 1 };
+        Open
+    }
+    on Failure: Closed => Closed { failures: state.failures + 1 }
+    on Timeout: Open => HalfOpen;
+    on Success: HalfOpen => Closed {
+        emit Recovered;
+        Closed { failures: 0 }
+    }
+    on Failure: HalfOpen => Open {
+        emit Tripped { failures: 1 };
+        Open
+    }
+
+    // Results while open (no call was made) and timeouts outside Open
+    // change nothing.
+    default { state }
+}
+
+impl Display for CircuitBreaker {
+    fn fmt(self) -> string {
+        match self {
+            .Closed { failures } => f"Closed({failures})",
+            .Open => "Open",
+            .HalfOpen => "HalfOpen",
+        }
+    }
+}
+
+const COOL_DOWN: duration = 20ms;
+
+enum InventoryError {
+    ConnectionRefused;
+}
+
+impl Display for InventoryError {
+    fn fmt(self) -> string {
+        match self {
+            .ConnectionRefused => "connection refused",
+        }
+    }
+}
+
+impl Error for InventoryError {}
+
+// The downstream dependency. Its health is switched from outside so that
+// the demonstration can script an outage.
+actor Inventory {
+    var healthy: bool = true;
+
+    receive fn set_healthy(up: bool) {
+        healthy = up;
+    }
+
+    receive fn stock(item: string) -> i64 fails InventoryError {
+        if !healthy {
+            return error .ConnectionRefused;
+        }
+        item.len() * 4
+    }
+}
+
+pub enum CallError {
+    // The breaker is open; the service was not called.
+    Open;
+    // The service was called and failed.
+    Unavailable(string);
+}
+
+impl Display for CallError {
+    fn fmt(self) -> string {
+        match self {
+            .Open => "breaker open, failed fast",
+            .Unavailable(why) => f"service failed: {why}",
+        }
+    }
+}
+
+impl Error for CallError {}
+
+actor Guard {
+    let service: Inventory;
+    var breaker: CircuitBreaker = .Closed { failures: 0 };
+
+    receive fn stock(item: string) -> i64 fails CallError {
+        if let .Open = breaker {
+            return error .Open;
+        }
+        match service.stock(item) {
+            .Ok(count) => {
+                record(.Success);
+                count
+            }
+            .Err(failure) => {
+                record(.Failure);
+                let why = match failure {
+                    .Failed(why) => f"{why}",
+                    other => f"{other}",
+                };
+                return error .Unavailable(why);
+            }
+        }
+    }
+
+    receive fn cool_down() {
+        record(.Timeout);
+    }
+
+    // Step the machine, report any change, and carry out its outputs.
+    fn record(event: CircuitBreaker.Event) {
+        let before = breaker;
+        let report = breaker.step(event).expect("machine event settles within its transition limit");
+        if before != breaker {
+            println(f"    breaker: {before} --{event:?}--> {breaker}");
+        }
+        for output in report.outputs {
+            match output {
+                .Tripped { failures } => {
+                    println(f"    breaker: tripped after {failures} failure(s), probing again in {COOL_DOWN.millis()}ms");
+                    // Closing the handle keeps the timer armed; stopping
+                    // the actor would cancel it.
+                    mailbox(self, after: COOL_DOWN).cool_down().close();
+                }
+                .Recovered => println("    breaker: service recovered"),
+            }
+        }
+    }
+}
+
+fn request(guard: Guard, item: string) {
+    match guard.stock(item) {
+        .Ok(count) => println(f"  {item}: {count} in stock"),
+        .Err(.Failed(error)) => println(f"  {item}: {error}"),
+        .Err(error) => println(f"  {item}: guard unavailable: {error}"),
+    }
+}
+
+fn requests(guard: Guard, items: Vec<string>) {
+    for item in items {
+        request(guard, item);
+    }
+}
+
+fn main() {
+    println("=== Circuit Breaker ===");
+    let inventory = spawn Inventory;
+    let guard = spawn Guard { service: inventory };
+    println("Inventory up:");
+    requests(guard, ["apple", "fig"]);
+    println("Inventory down: three failures trip the breaker, then calls fail fast");
+    // Inventory never stops in this script, so the health switches cannot
+    // fail; `stock` failures are what the breaker reacts to, and
+    // `Guard.stock` and `request` handle them.
+    inventory.set_healthy(false).expect("inventory is running");
+    requests(guard, ["pear", "plum", "kiwi", "lime", "date"]);
+    println("After the cool-down, still down: the probe fails and the breaker reopens");
+    sleep(COOL_DOWN * 5);
+    requests(guard, ["pear", "plum"]);
+    println("After the cool-down, back up: the probe succeeds and the breaker closes");
+    inventory.set_healthy(true).expect("inventory is running");
+    sleep(COOL_DOWN * 5);
+    requests(guard, ["pear", "plum"]);
+    stop(guard);
+    stopped(guard);
+    stop(inventory);
+    stopped(inventory);
+}

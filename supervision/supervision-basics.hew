@@ -1,0 +1,131 @@
+// Crash one counter and observe which counters restart under each strategy.
+// Run: hew run supervision/supervision-basics.hew
+import std.failure.{CrashInfo, CrashAction};
+
+pub actor Counter {
+    let name: string;
+    var value: i64 = 0;
+
+    #[on(start)]
+    fn started() {
+        println(f"  {name}: started");
+    }
+
+    receive fn tick() -> i64 {
+        value += 1;
+        value
+    }
+
+    receive fn crash() {
+        panic(f"{name} was told to crash");
+    }
+
+    // A clean exit: the actor stops itself without crashing.
+    receive fn finish() {
+        stop(self);
+    }
+
+    // Runs after a crash, with the actor's last state, and picks the
+    // recovery. A panic is a bug that a fresh start can clear; anything else
+    // (such as running out of heap) would only happen again, so it is
+    // escalated: to the parent supervisor, or, at the root as here, left
+    // unrecovered so the process exits 1.
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        println(f"  {name}: crashed ({info.kind:?}) holding value {value}");
+        match info.kind {
+            .Fault => CrashAction.Restart,
+            _ => CrashAction.Escalate,
+        }
+    }
+}
+
+pub supervisor Independent {
+    strategy: one_for_one;
+    intensity: 3 within 10s;
+
+    child a: Counter { name: "a" };
+    child b: Counter { name: "b" };
+}
+
+pub supervisor Together {
+    strategy: one_for_all;
+    intensity: 3 within 10s;
+
+    child a: Counter { name: "a" };
+    child b: Counter { name: "b" };
+}
+
+pub supervisor Jobs {
+    strategy: one_for_one;
+    intensity: 3 within 10s;
+
+    child service: Counter { name: "service" } restart: permanent;
+    child task: Counter { name: "task" } restart: transient;
+}
+
+pub fn ticks(counter: Counter, times: i64) -> i64 {
+    var value = 0;
+    for _ in 0..times {
+        value = counter.tick().expect("counter is running");
+    }
+    value
+}
+
+fn show_one_for_one() {
+    println("one_for_one:");
+    let sup = spawn Independent;
+    let a = sup.a;
+    let b = sup.b;
+    println(f"  before crash: a={ticks(a, 3)} b={ticks(b, 1)}");
+    // The crash comes back to this caller as an error, not a panic here.
+    // Waiting for the restart before printing keeps the output in order:
+    // the crash hook and the replacement's start hook run on other workers.
+    let outcome = a.crash();
+    restarted(a);
+    match outcome {
+        .Ok(_) => println("  a did not crash"),
+        .Err(error) => println(f"  the call reported: {error}"),
+    }
+    // a restarted from scratch; b kept its state.
+    println(f"  after restart: a={ticks(a, 1)} b={ticks(b, 1)}");
+    stop(sup);
+    stopped(sup);
+}
+
+fn show_one_for_all() {
+    println("one_for_all:");
+    let sup = spawn Together;
+    println(f"  before crash: a={ticks(sup.a, 1)} b={ticks(sup.b, 2)}");
+    let _ = sup.a.crash();
+    restarted(sup.a);
+    // Both children were restarted, so both counts start over.
+    println(f"  after restart: a={ticks(sup.a, 1)} b={ticks(sup.b, 1)}");
+    stop(sup);
+    stopped(sup);
+}
+
+fn show_restart_clauses() {
+    println("restart clauses:");
+    let jobs = spawn Jobs;
+    let _ = jobs.task.crash();
+    restarted(jobs.task);
+    println(f"  task after a crash: {ticks(jobs.task, 1)}");
+    jobs.task.finish().expect("task is running");
+    restarted(jobs.task);
+    match jobs.task.tick() {
+        .Ok(value) => println(f"  task came back: {value}"),
+        .Err(error) => println(f"  task after finishing: {error}"),
+    }
+    jobs.service.finish().expect("service is running");
+    restarted(jobs.service);
+    println(f"  service after finishing: {ticks(jobs.service, 1)}");
+    stop(jobs);
+    stopped(jobs);
+}
+
+fn main() {
+    show_one_for_one();
+    show_one_for_all();
+    show_restart_clauses();
+}

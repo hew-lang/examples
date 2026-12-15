@@ -1,0 +1,107 @@
+// structured-concurrency.hew — `scope`, `fork`, `await` and deadlines
+//
+// `fork call()` starts a task; `await task` waits for its value. Tasks live
+// inside a `scope { ... }`, an expression that produces its tail value only
+// after every task forked inside it has finished. No task outlives the
+// block that started it, so there is nothing left running to leak or forget.
+//
+// `await fork [..]` and `await fork (..)` start a batch of calls and join
+// them all. For the first of several instead, see select-race.hew.
+//
+// `scope within d { ... } handle failure { ... }` adds a deadline: when it
+// passes, the work inside is cancelled, cleaned up, and the `handle` block
+// supplies the scope's value instead.
+//
+// Hew features: `scope`, `fork`/`await`, batch `fork`, bare `fork` inside a
+// scope, `scope within d` with `handle`.
+//
+// Run: hew run actors/structured-concurrency.hew
+//
+// Output: the result of each numbered section; the deadline section shows one
+// job that finishes and one that is cancelled.
+//
+// Tests: hew test tests/structured_concurrency_test.hew
+
+pub fn fib(n: i64) -> i64 {
+    if n <= 1 { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+pub actor Tally {
+    var total: i64 = 0;
+
+    receive fn add(n: i64) {
+        total += n;
+    }
+
+    receive fn total() -> i64 {
+        total
+    }
+}
+
+pub fn slow_square(n: i64, delay: duration) -> i64 {
+    sleep(delay);
+    n * n
+}
+
+pub fn slow_half(n: i64, delay: duration) -> f64 {
+    sleep(delay);
+    n as f64 / 2.0
+}
+
+// 1. A scope is a value. Both forks run concurrently; the tail awaits them.
+pub fn fib_sum(a: i64, b: i64) -> i64 {
+    scope {
+        let left = fork fib(a);
+        let right = fork fib(b);
+        (await left) + (await right)
+    }
+}
+
+// 2. Batch fork: start several calls at once and wait for all of them. A list
+//    gives a Vec of results in the order written, whichever finishes first.
+pub fn squares_in_call_order() -> Vec<i64> {
+    await fork [slow_square(3, 20ms), slow_square(4, 5ms), slow_square(5, 10ms)]
+}
+
+// A tuple batch keeps each call's own type.
+pub fn square_and_half(n: i64) -> (i64, f64) {
+    await fork (slow_square(n, 5ms), slow_half(n, 1ms))
+}
+
+// 3. A bare `fork` statement is never awaited by name, but the scope still
+//    waits for it before it ends, so every `add` has landed on return.
+pub fn tally_in_scope(tally: Tally, n: i64) {
+    scope {
+        for i in 1..=n {
+            fork tally.add(i);
+        }
+    };
+}
+
+// 4. A deadline. A slow child is cancelled once `limit` passes, and the
+//    handler runs only after that cleanup has finished.
+pub fn square_within(delay: duration, limit: duration) -> string {
+    scope within limit {
+        let job = fork slow_square(9, delay);
+        f"finished: {await job}"
+    } handle failure {
+        match failure {
+            .Deadline { .. } => f"cancelled: missed the {limit.millis()}ms deadline",
+            .Fault { .. } => "cancelled: a child task faulted",
+        }
+    }
+}
+
+fn main() {
+    println(f"fib(24) + fib(25) = {fib_sum(24, 25)}");
+    println(f"squares, in call order: {squares_in_call_order():?}");
+    let (square, half) = square_and_half(6);
+    println(f"tuple batch: 6 squared is {square}, half of 6 is {half}");
+    let tally = spawn Tally;
+    tally_in_scope(tally, 10);
+    let sum = tally.total().expect("tally is running");
+    println(f"tally after the scope: {sum}");
+    for delay in [10ms, 500ms] {
+        println(f"work taking {delay.millis()}ms -> {square_within(delay, 50ms)}");
+    }
+}

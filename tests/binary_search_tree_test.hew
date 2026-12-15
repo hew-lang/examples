@@ -1,0 +1,55 @@
+// binary_search_tree_test.hew — Tests for data-structures/binary_search_tree.hew
+//
+// Run: hew test tests/binary_search_tree_test.hew
+
+import "../data-structures/binary_search_tree.hew";
+
+#[test]
+fn tree_yields_keys_in_order_without_duplicates() {
+    let tree = Tree.from_values([50, 30, 70, 20, 40, 30, 60]);
+    assert(tree.keys() == [20, 30, 40, 50, 60, 70]);
+    assert(tree.size() == 6);
+}
+
+#[test]
+fn tree_finds_present_keys_only() {
+    let tree = Tree.from_values([5, 3, 8]);
+    assert(tree.contains(3));
+    assert(!tree.contains(4));
+}
+
+#[test]
+fn tree_minimum_is_absent_when_empty() {
+    let empty: Tree<i64> = .Empty;
+    assert(empty.minimum().is_none());
+    assert(Tree.from_values([9, 4, 7]).minimum() == .Some(4));
+}
+
+#[test]
+fn tree_height_reflects_shape() {
+    assert(Tree.from_values([1, 2, 3, 4]).height() == 4);
+    assert(Tree.from_values([2, 1, 3]).height() == 2);
+}
+
+#[test]
+fn tree_remove_handles_leaf_one_child_and_two_children() {
+    let tree = Tree.from_values([50, 30, 70, 20, 40, 60, 80, 35]);
+    assert(tree.remove(20).keys() == [30, 35, 40, 50, 60, 70, 80]);
+    assert(tree.remove(40).keys() == [20, 30, 35, 50, 60, 70, 80]);
+    assert(tree.remove(50).keys() == [20, 30, 35, 40, 60, 70, 80]);
+    assert(tree.remove(99).keys() == tree.keys());
+}
+
+#[test]
+fn tree_updates_leave_the_original_untouched() {
+    let tree = Tree.from_values([2, 1, 3]);
+    let _ = tree.insert(4);
+    let _ = tree.remove(2);
+    assert(tree.keys() == [1, 2, 3]);
+}
+
+#[test]
+fn tree_orders_strings() {
+    let words = Tree.from_values(["pear", "apple", "fig"]);
+    assert(words.keys() == ["apple", "fig", "pear"]);
+}

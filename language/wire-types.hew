@@ -1,0 +1,61 @@
+// An order can travel as JSON or CBOR. Keep field tags stable so older
+// clients can read it; optional fields may be absent.
+// Run: hew run language/wire-types.hew
+import std.encoding.cbor;
+
+import std.encoding.json;
+
+#[wire]
+#[serial(case = "camelCase")]
+pub type UserEvent {
+    user_id: i64 @1;
+    display_name: string @2;
+    referrer: Option<string> @3 optional;
+}
+
+#[wire]
+#[serial(case = "camelCase")]
+pub type LineItem {
+    sku: string @1;
+    quantity: i32 @2;
+}
+
+// Wire types nest: a field can be another wire type or a Vec of them.
+// Tag @2 held the old `item_count`; it stays retired, never reused.
+#[wire]
+#[serial(case = "camelCase")]
+pub type OrderPlaced {
+    order_id: i64 @1;
+    total_cents: i64 @3;
+    items: Vec<LineItem> @4;
+}
+
+fn main() {
+    let anonymous = UserEvent { user_id: 42, display_name: "ada", referrer: .None };
+    let referred = UserEvent { user_id: 43, display_name: "grace", referrer: .Some("newsletter") };
+    println(f"encode: {json.encode(anonymous)}");
+    println(f"encode: {json.encode(referred)}");
+    let order = OrderPlaced { order_id: 1001, total_cents: 4999, items: [LineItem { sku: "hew-mug", quantity: 2 }, LineItem { sku: "hew-pin", quantity: 1 }] };
+    let text = json.encode(order);
+    println(f"encode: {text}");
+
+    // Decoding names the target type; the result is checked field by field.
+    let back = json.decode<OrderPlaced>(text) handle e {
+        println(f"decode failed: {e}");
+        return;
+    };
+    println(f"decode: order {back.order_id}, {back.items.len()} line items, round trip equal: {back == order}");
+    let incoming = "{\"userId\": 7, \"displayName\": \"linus\"}";
+    match json.decode<UserEvent>(incoming) {
+        .Ok(user) => println(f"decode: user {user.user_id} referred by {user.referrer ?? "nobody"}"),
+        .Err(e) => println(f"decode failed: {e}"),
+    }
+    match json.decode<UserEvent>("{\"userId\": \"seven\", \"displayName\": \"x\"}") {
+        .Ok(_) => println("unexpectedly decoded"),
+        .Err(e) => println(f"decode error: {e}"),
+    }
+    // The same schema in a compact binary encoding.
+    let packed = cbor.encode(order);
+    let unpacked = cbor.decode<OrderPlaced>(packed).expect("CBOR round trip");
+    println(f"cbor: {packed.len()} bytes vs {text.len()} JSON characters, equal: {unpacked == order}");
+}

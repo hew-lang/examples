@@ -1,0 +1,188 @@
+// huffman.hew — Huffman coding: build a prefix code, encode, decode back
+//
+// Count how often each symbol occurs, then repeatedly merge the two
+// lightest trees until one remains. Frequent symbols end up near the root
+// and get short codes. Walking the tree bit by bit decodes the message, and
+// bits that lead nowhere, or stop part-way through a code, are reported as
+// errors rather than silently dropped.
+//
+// Hew features: a recursive `indirect enum` tree with an inherent method,
+//   `Option<Tree>` for the empty input, tuple patterns in `match`, recursion
+//   with spread literals, a sorted `Vec` as a small priority queue, `HashMap`
+//   for counting and lookup, and `fails HuffmanError` with `?`.
+// Run: hew run algorithms/huffman.hew
+// Tests: hew test tests/huffman_test.hew
+
+pub indirect enum Tree {
+    Leaf { symbol: char; weight: i64; }
+    Node { weight: i64; zero: Tree; one: Tree; }
+}
+
+impl Tree {
+    fn weight(self) -> i64 {
+        match self {
+            .Leaf { weight, .. } => weight,
+            .Node { weight, .. } => weight,
+        }
+    }
+}
+
+pub type Code {
+    symbol: char;
+    bits: string;
+}
+
+pub enum HuffmanError {
+    // The text holds a symbol that the code table does not cover.
+    UnknownSymbol(char);
+    // A bit that does not continue any code.
+    InvalidBit(char);
+    // The bits ended part-way through a code.
+    IncompleteCode;
+}
+
+impl Display for HuffmanError {
+    fn fmt(self) -> string {
+        match self {
+            .UnknownSymbol(symbol) => f"'{symbol}' has no code",
+            .InvalidBit(bit) => f"'{bit}' does not continue any code",
+            .IncompleteCode => "the bits end part-way through a code",
+        }
+    }
+}
+
+impl Error for HuffmanError {}
+
+// How often each distinct symbol occurs, in order of first appearance.
+fn frequencies(text: string) -> Vec<(char, i64)> {
+    var counts: HashMap<char, i64> = HashMap.new();
+    var order: Vec<char> = [];
+    for symbol in text {
+        if !counts.contains_key(symbol) {
+            order.push(symbol);
+        }
+        counts.insert(symbol, (counts.get(symbol) ?? 0) + 1);
+    }
+    order.map(|symbol| (symbol, counts[symbol]))
+}
+
+// Insert `tree` into a queue sorted by weight. It goes behind every tree of
+// equal weight, so ties break by age and the codes are deterministic.
+fn enqueue(queue: Vec<Tree>, tree: Tree) -> Vec<Tree> {
+    var at = 0;
+    while at < queue.len() && queue[at].weight() <= tree.weight() {
+        at += 1;
+    }
+    [..queue[..at], tree, ..queue[at..]]
+}
+
+// The Huffman tree for `text`, or `None` when there is nothing to code.
+pub fn build_tree(text: string) -> Option<Tree> {
+    var queue: Vec<Tree> = [];
+    for (symbol, weight) in frequencies(text) {
+        queue = enqueue(queue, .Leaf { symbol, weight });
+    }
+    while queue.len() > 1 {
+        let merged = Tree.Node { weight: queue[0].weight() + queue[1].weight(), zero: queue[0], one: queue[1] };
+        queue = enqueue(queue[2..], merged);
+    }
+    queue.get(0)
+}
+
+fn codes_from(tree: Tree, prefix: string) -> Vec<Code> {
+    match tree {
+        // A tree with a single leaf still needs one bit per symbol.
+        .Leaf { symbol, .. } if prefix.is_empty() => [Code { symbol, bits: "0" }],
+        .Leaf { symbol, .. } => [Code { symbol, bits: prefix }],
+        .Node { zero, one, .. } => [..codes_from(zero, prefix + "0"), ..codes_from(one, prefix + "1")],
+    }
+}
+
+// Every symbol's code, left-most leaf first.
+pub fn codes(tree: Tree) -> Vec<Code> {
+    codes_from(tree, "")
+}
+
+pub fn encode(text: string, codes: Vec<Code>) -> string fails HuffmanError {
+    var table: HashMap<char, string> = HashMap.new();
+    for code in codes {
+        table.insert(code.symbol, code.bits);
+    }
+    var bits = "";
+    for symbol in text {
+        let .Some(code) = table.get(symbol) else {
+            return error .UnknownSymbol(symbol);
+        };
+        bits += code;
+    }
+    bits
+}
+
+// One step down from `node`. A lone leaf is the root of a one-symbol code,
+// where `0` is the only code.
+fn follow(node: Tree, bit: char) -> Tree fails HuffmanError {
+    match (node, bit) {
+        (.Node { zero, .. }, '0') => zero,
+        (.Node { one, .. }, '1') => one,
+        (.Leaf { .. }, '0') => node,
+        _ => return error .InvalidBit(bit),
+    }
+}
+
+pub fn decode(bits: string, tree: Tree) -> string fails HuffmanError {
+    var decoded = "";
+    var node = tree;
+    var depth = 0;
+    for bit in bits {
+        node = follow(node, bit)?;
+        depth += 1;
+        if let .Leaf { symbol, .. } = node {
+            decoded.push(symbol);
+            node = tree;
+            depth = 0;
+        }
+    }
+    if depth > 0 {
+        return error .IncompleteCode;
+    }
+    decoded
+}
+
+fn main() fails HuffmanError {
+    println("=== Huffman Coding ===");
+    let input = "abracadabra simsalabim";
+    println(f"Input: \"{input}\"");
+    let tree = build_tree(input).expect("the input is not empty");
+    println("");
+    println("Frequencies:");
+    for (symbol, weight) in frequencies(input) {
+        println(f"  '{symbol}': {weight}");
+    }
+    let table = codes(tree);
+    println("");
+    println("Code table:");
+    for code in table {
+        println(f"  '{code.symbol}' = {code.bits}");
+    }
+    let encoded = encode(input, table)?;
+    let encoded_bits = encoded.len();
+    let original_bits = input.byte_len() * 8;
+    println("");
+    println(f"Encoded:  {encoded}");
+    println(f"Bits:     {encoded_bits} (original {original_bits}, ratio {encoded_bits * 100 / original_bits}%)");
+    let decoded = decode(encoded, tree)?;
+    println(f"Decoded:  \"{decoded}\"");
+    println(f"Round trip restores the input: {decoded == input}");
+    println("");
+    println("Damaged input:");
+    for bits in ["10110", "1011x", "1011"] {
+        match decode(bits, tree) {
+            .Ok(text) => println(f"  {bits} -> \"{text}\""),
+            .Err(error) => println(f"  {bits} -> {error}"),
+        }
+    }
+    match encode("abcz", table) {
+        .Ok(bits) => println(f"  \"abcz\" -> {bits}"),
+        .Err(error) => println(f"  \"abcz\" -> {error}"),
+    }
+}

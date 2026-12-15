@@ -1,0 +1,135 @@
+// http-server.hew — A small routing HTTP server with std.net.http
+//
+// Accepts one request at a time, looks its method and path up in a route
+// table, and answers with text or JSON. networking/http-client.hew exercises
+// every route.
+//
+// Routes:
+//   GET  /              greeting text
+//   GET  /hello/{name}  a greeting for `name`
+//   GET  /health        JSON health check with a request count
+//   POST /echo          echoes the request body
+//   anything else       404, or 405 naming the allowed methods
+//
+// Hew features:
+//   - `http.listen(addr)` and `server.accept()` for a blocking accept loop
+//   - `std.net.http.router`: a route table whose values are an `Endpoint`
+//     enum, with a `{name}` path parameter and 404 / 405 answers for free
+//   - `match` on the matched endpoint, `handle` on the routing error
+//   - a `Reply` record that separates deciding the answer from sending it
+//   - a `ServerError` enum for failures that stop the server; a
+//     failed reply is logged and the server carries on
+// Run:
+//   hew run networking/http-server.hew            (port 8080)
+//   hew run networking/http-server.hew -- 9090    (any port)
+//   curl http://localhost:8080/hello/Hew
+//   curl -X POST http://localhost:8080/echo -d "hello"
+// Output: the routes, then one `METHOD path -> status` line per request
+// Tests:  hew test tests/http_server_test.hew
+import std.net;
+
+import std.net.http.server as http;
+
+import std.net.http.router;
+
+import std.os;
+
+pub enum Endpoint {
+    Home;
+    Hello;
+    Health;
+    Echo;
+}
+
+pub type Reply {
+    status: i64;
+    content_type: string;
+    body: string;
+}
+
+enum ServerError {
+    Listen { port: string; cause: net.NetError; }
+    Request(net.NetError);
+}
+
+impl Display for ServerError {
+    fn fmt(self) -> string {
+        match self {
+            .Listen { port, cause } => f"cannot listen on port {port}: {cause}",
+            .Request(cause) => f"could not read request: {cause}",
+        }
+    }
+}
+
+impl Error for ServerError {}
+
+impl From<net.NetError> for ServerError {
+    fn from(value: net.NetError) -> ServerError {
+        .Request(value)
+    }
+}
+
+fn text(status: i64, body: string) -> Reply {
+    Reply { status, content_type: "text/plain; charset=utf-8", body }
+}
+
+fn json(status: i64, body: string) -> Reply {
+    Reply { status, content_type: "application/json", body }
+}
+
+pub fn route_table() -> router.Router<Endpoint> {
+    var table: router.Router<Endpoint> = router.new();
+    table.add("GET", "/", .Home).expect("valid route");
+    table.add("GET", "/hello/{name}", .Hello).expect("valid route");
+    table.add("GET", "/health", .Health).expect("valid route");
+    table.add("POST", "/echo", .Echo).expect("valid route");
+    table
+}
+
+// `served` counts requests so far, including this one.
+pub fn route(table: router.Router<Endpoint>, method: string, path: string, body: string, served: i64) -> Reply {
+    let found = table.resolve(method, path) handle error {
+        return match error {
+            .NotFound => text(404, f"404 Not Found: {path}\n"),
+            .MethodNotAllowed(allowed) => text(405, f"405 Method Not Allowed: {method} {path} (allowed: {allowed.join(", ")})\n"),
+            .InvalidPath(_) | .InvalidEncoding(_) => text(400, f"400 Bad Request: {error}\n"),
+        };
+    };
+    match found.value {
+        .Home => text(200, "Hello from Hew!\n"),
+        .Hello => {
+            let name = found.param("name").expect("the /hello route has a name segment");
+            text(200, f"Hello, {name}!\n")
+        }
+        .Health => json(200, f"\{\"status\": \"ok\", \"requests\": {served}\}"),
+        .Echo => text(200, body),
+    }
+}
+
+// A failing `main` prints `error: ...` to stderr and exits with status 1.
+fn main() fails ServerError {
+    let port = os.args().get(1) ?? "8080";
+    let server = http.listen(f":{port}") handle cause {
+        return error .Listen { port, cause };
+    };
+    let table = route_table();
+    println(f"Listening on http://localhost:{port}");
+    println("Routes: GET /  GET /hello/{name}  GET /health  POST /echo");
+    println("Press Ctrl-C to stop.");
+    var served = 0;
+    loop {
+        let req = server.accept()?;
+        served += 1;
+        let method = req.method();
+        let path = req.path();
+        let body = match method {
+            "POST" => req.body("utf-8")?,
+            _ => "",
+        };
+        let reply = route(table, method, path, body, served);
+        println(f"  {method} {path} -> {reply.status}");
+        req.respond(reply.status, reply.content_type, reply.body) handle error {
+            println(f"  could not reply: {error}");
+        };
+    }
+}

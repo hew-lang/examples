@@ -1,0 +1,168 @@
+// nbody.hew — N-body gravitational simulation of the inner solar system
+//
+// The Sun and four planets move under Newtonian gravity for 1000 one-day
+// steps of leapfrog (kick-drift-kick) integration. Leapfrog conserves
+// energy well over long runs, so the total energy at the end matches the
+// start to within 0.1%.
+//
+// Hew features: small value records (`Vec3`, `Body`) with inherent methods,
+//   a `Simulation` record whose `var self` method advances it in place,
+//   updating record fields inside a `Vec`, and pairwise loops over
+//   `i + 1..n`.
+// Run: hew run algorithms/nbody.hew
+// Output: each body's position every 100 days, then the energy drift.
+// Tests: hew test tests/nbody_test.hew
+
+import std.math;
+
+const STEPS: i64 = 1000;
+
+const PRINT_EVERY: i64 = 100;
+
+// Gravitational constant (m^3 kg^-1 s^-2), time step (one day, in seconds)
+// and the astronomical unit (m).
+const G: f64 = 6.674e-11;
+
+const DT: f64 = 86400.0;
+
+const AU: f64 = 1.496e11;
+
+pub type Vec3 {
+    x: f64;
+    y: f64;
+    z: f64;
+}
+
+impl Vec3 {
+    package fn zero() -> Vec3 {
+        Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    }
+
+    package fn plus(self, other: Vec3) -> Vec3 {
+        Vec3 { x: self.x + other.x, y: self.y + other.y, z: self.z + other.z }
+    }
+
+    package fn minus(self, other: Vec3) -> Vec3 {
+        Vec3 { x: self.x - other.x, y: self.y - other.y, z: self.z - other.z }
+    }
+
+    package fn scaled(self, k: f64) -> Vec3 {
+        Vec3 { x: k * self.x, y: k * self.y, z: k * self.z }
+    }
+
+    package fn dot(self, other: Vec3) -> f64 {
+        self.x * other.x + self.y * other.y + self.z * other.z
+    }
+}
+
+pub type Body {
+    name: string;
+    mass: f64; // kg
+    pos: Vec3; // m
+    vel: Vec3; // m/s
+}
+
+impl Body {
+    // A body on the x axis moving in +y at its mean orbital speed.
+    fn planet(name: string, mass: f64, distance: f64, speed: f64) -> Body {
+        Body { name, mass, pos: Vec3 { x: distance, y: 0.0, z: 0.0 }, vel: Vec3 { x: 0.0, y: speed, z: 0.0 } }
+    }
+
+    fn kinetic_energy(self) -> f64 {
+        0.5 * self.mass * self.vel.dot(self.vel)
+    }
+}
+
+pub type Simulation {
+    bodies: Vec<Body>;
+    // The acceleration of each body at its current position. A leapfrog
+    // step ends with the accelerations the next one starts from.
+    acc: Vec<Vec3>;
+}
+
+impl Simulation {
+    package fn new(bodies: Vec<Body>) -> Simulation {
+        Simulation { bodies, acc: accelerations(bodies) }
+    }
+
+    // Kick: half a step of velocity. Drift: a full step of position. Kick
+    // again with the accelerations at the new positions.
+    package fn step(var self) {
+        let half_dt = DT / 2.0;
+        for i in 0..self.bodies.len() {
+            self.bodies[i].vel = self.bodies[i].vel.plus(self.acc[i].scaled(half_dt));
+            self.bodies[i].pos = self.bodies[i].pos.plus(self.bodies[i].vel.scaled(DT));
+        }
+        self.acc = accelerations(self.bodies);
+        for i in 0..self.bodies.len() {
+            self.bodies[i].vel = self.bodies[i].vel.plus(self.acc[i].scaled(half_dt));
+        }
+    }
+
+    package fn energy(self) -> f64 {
+        var energy = 0.0;
+        for body in self.bodies {
+            energy += body.kinetic_energy();
+        }
+        for i in 0..self.bodies.len() {
+            for j in i + 1 .. self.bodies.len() {
+                let d = self.bodies[j].pos.minus(self.bodies[i].pos);
+                energy -= G * self.bodies[i].mass * self.bodies[j].mass / math.sqrt(d.dot(d));
+            }
+        }
+        energy
+    }
+
+    fn print(self, step: i64) {
+        println(f"--- Step {step} ---");
+        for body in self.bodies {
+            println(f"  {body.name}: ({body.pos.x / AU}, {body.pos.y / AU}, {body.pos.z / AU}) AU");
+        }
+    }
+}
+
+// The acceleration of every body due to all the others. Each pair is
+// visited once and the equal and opposite pulls are applied together.
+fn accelerations(bodies: Vec<Body>) -> Vec<Vec3> {
+    var acc = [Vec3.zero(); bodies.len()];
+    for i in 0..bodies.len() {
+        for j in i + 1 .. bodies.len() {
+            let d = bodies[j].pos.minus(bodies[i].pos);
+            let dist_sq = d.dot(d);
+            let force = G / (dist_sq * math.sqrt(dist_sq));
+            acc[i] = acc[i].plus(d.scaled(force * bodies[j].mass));
+            acc[j] = acc[j].minus(d.scaled(force * bodies[i].mass));
+        }
+    }
+    acc
+}
+
+pub fn inner_solar_system() -> Vec<Body> {
+    [
+        // the Sun at rest, then each planet on the x axis at its mean distance
+        Body { name: "Sun", mass: 1.989e30, pos: Vec3.zero(), vel: Vec3.zero() },
+        Body.planet("Mercury", 3.301e23, 5.791e10, 47870.0),
+        Body.planet("Venus", 4.867e24, 1.082e11, 35020.0),
+        Body.planet("Earth", 5.972e24, 1.496e11, 29780.0),
+        Body.planet("Mars", 6.417e23, 2.279e11, 24070.0),
+    ]
+}
+
+fn main() {
+    println("=== N-Body Simulation ===");
+    var system = Simulation.new(inner_solar_system());
+    let initial_energy = system.energy();
+    println(f"Initial energy: {initial_energy} J");
+    system.print(0);
+    for step in 1..=STEPS {
+        system.step();
+        if step % PRINT_EVERY == 0 {
+            system.print(step);
+        }
+    }
+    let final_energy = system.energy();
+    println(f"Final energy: {final_energy} J");
+    let drift = (final_energy - initial_energy) / initial_energy;
+    println(f"Energy drift: {drift}");
+    assert(math.abs(drift) < 0.001, "leapfrog conserves energy to 0.1%");
+}

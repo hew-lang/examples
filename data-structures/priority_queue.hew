@@ -1,0 +1,275 @@
+// priority_queue.hew — A binary min-heap, then two jobs it was made for
+//
+// `MinHeap<T: Ord + Clone>` keeps its items in a plain Vec laid out as a
+// complete binary tree: the children of slot i live at 2i+1 and 2i+2, and
+// every parent is no larger than its children. `push` and `pop` each repair
+// one path from the root to a leaf, so both cost O(log n), and `peek` is O(1).
+//
+// Two classic uses follow:
+//   - a triage queue whose tickets order themselves with `impl Ord`: most
+//     urgent first, and first come, first served among equals
+//   - Dijkstra's shortest paths over a small road map, with `(distance, town)`
+//     tuples as heap items (tuples compare field by field)
+//
+// Hew features: a generic record with a trait bound, `var self` methods,
+//   `Option` for "nothing to pop", a user `impl Ord`, `while let` draining,
+//   HashMap adjacency lists.
+// Run: hew run data-structures/priority_queue.hew
+// Output: two heap-sorted lists, the triage order, then the shortest route
+//   (or "unreachable") from Ashby to three towns.
+// Tests: hew test tests/priority_queue_test.hew
+
+import std.iter;
+
+import std.sort;
+
+pub type MinHeap<T> {
+    items: Vec<T>;
+}
+
+impl<T: Ord + Clone> MinHeap<T> {
+    package fn new() -> MinHeap<T> {
+        MinHeap { items: [] }
+    }
+
+    // How many items are waiting.
+    package fn len(self) -> i64 {
+        self.items.len()
+    }
+
+    // True when there is nothing left to pop.
+    package fn is_empty(self) -> bool {
+        self.items.is_empty()
+    }
+
+    // The smallest item, left in place.
+    package fn peek(self) -> Option<T> {
+        self.items.get(0)
+    }
+
+    // Adds `item` as a new leaf, which rises until its parent is no larger.
+    package fn push(var self, item: T) {
+        self.items.push(item);
+        self.sift_up(self.items.len() - 1);
+    }
+
+    // Removes and returns the smallest item: the last leaf takes the root's
+    // place and sinks until both children are larger.
+    package fn pop(var self) -> Option<T> {
+        if self.items.is_empty() {
+            return .None;
+        }
+        let last = self.items.pop();
+        if self.items.is_empty() {
+            return .Some(last);
+        }
+        let top = self.items[0];
+        self.items[0] = last;
+        self.sift_down(0);
+        .Some(top)
+    }
+
+    fn sift_up(var self, start: i64) {
+        var child = start;
+        while child > 0 {
+            let parent = (child - 1) / 2;
+            if self.items[parent] <= self.items[child] {
+                return;
+            }
+            self.swap(parent, child);
+            child = parent;
+        }
+    }
+
+    fn sift_down(var self, start: i64) {
+        let count = self.items.len();
+        var parent = start;
+        loop {
+            let left = 2 * parent + 1;
+            let right = left + 1;
+            var smallest = parent;
+            if left < count && self.items[left] < self.items[smallest] {
+                smallest = left;
+            }
+            if right < count && self.items[right] < self.items[smallest] {
+                smallest = right;
+            }
+            if smallest == parent {
+                return;
+            }
+            self.swap(parent, smallest);
+            parent = smallest;
+        }
+    }
+
+    fn swap(var self, i: i64, j: i64) {
+        let held = self.items[i];
+        self.items[i] = self.items[j];
+        self.items[j] = held;
+    }
+}
+
+// Pushes everything, then pops it all back: O(n log n), smallest first.
+pub fn heap_sort<T: Ord + Clone>(values: Vec<T>) -> Vec<T> {
+    var heap: MinHeap<T> = MinHeap.new();
+    for v in values {
+        heap.push(v);
+    }
+    var sorted: Vec<T> = [];
+    while let .Some(v) = heap.pop() {
+        sorted.push(v);
+    }
+    sorted
+}
+
+// --- Triage: a record that states its own ordering ---
+
+// Urgency 1 is the most urgent. `arrival` breaks ties, so two tickets with the
+// same urgency leave in the order they came in. Records order field by field
+// by default, which would sort by patient name here; this impl ranks by
+// urgency, then arrival.
+type Ticket {
+    patient: string;
+    urgency: i64;
+    arrival: i64;
+}
+
+impl Ticket {
+    fn rank(self) -> (i64, i64) {
+        (self.urgency, self.arrival)
+    }
+}
+
+impl Ord for Ticket {
+    fn lt(self, other: Ticket) -> bool {
+        self.rank() < other.rank()
+    }
+
+    fn le(self, other: Ticket) -> bool {
+        self.rank() <= other.rank()
+    }
+
+    fn gt(self, other: Ticket) -> bool {
+        self.rank() > other.rank()
+    }
+
+    fn ge(self, other: Ticket) -> bool {
+        self.rank() >= other.rank()
+    }
+}
+
+pub fn triage_order(arrivals: Vec<(string, i64)>) -> Vec<string> {
+    var queue: MinHeap<Ticket> = MinHeap.new();
+    var arrival = 0;
+    for (patient, urgency) in arrivals {
+        queue.push(Ticket { patient, urgency, arrival });
+        arrival += 1;
+    }
+    var seen: Vec<string> = [];
+    while let .Some(ticket) = queue.pop() {
+        seen.push(ticket.patient);
+    }
+    seen
+}
+
+// --- Dijkstra's shortest paths ---
+
+pub type Road {
+    to: string;
+    km: i64;
+}
+
+// Two-way roads, as an adjacency list.
+pub fn road_map(roads: Vec<(string, string, i64)>) -> HashMap<string, Vec<Road>> {
+    var map: HashMap<string, Vec<Road>> = HashMap.new();
+    for (a, b, km) in roads {
+        var from_a = map.get(a) ?? [];
+        from_a.push(Road { to: b, km });
+        map.insert(a, from_a);
+        var from_b = map.get(b) ?? [];
+        from_b.push(Road { to: a, km });
+        map.insert(b, from_b);
+    }
+    map
+}
+
+pub type Route {
+    km: i64;
+    towns: Vec<string>;
+}
+
+// The heap holds every tentative distance found so far, smallest first. A town
+// can be pushed more than once; the first pop is its shortest distance and any
+// later, longer entry for it is skipped.
+pub fn shortest_route(map: HashMap<string, Vec<Road>>, start: string, goal: string) -> Option<Route> {
+    var best: HashMap<string, i64> = HashMap.new();
+    var came_from: HashMap<string, string> = HashMap.new();
+    var frontier: MinHeap<(i64, string)> = MinHeap.new();
+    best.insert(start, 0);
+    frontier.push((0, start));
+    while let .Some((km, town)) = frontier.pop() {
+        if town == goal {
+            return .Some(Route { km, towns: retrace(came_from, start, goal) });
+        }
+        if km > best[town] {
+            continue;
+        }
+        for road in map.get(town) ?? [] {
+            let candidate = km + road.km;
+            let shorter = match best.get(road.to) {
+                .Some(known) => candidate < known,
+                .None => true,
+            };
+            if shorter {
+                best.insert(road.to, candidate);
+                came_from.insert(road.to, town);
+                frontier.push((candidate, road.to));
+            }
+        }
+    }
+    .None
+}
+
+// Walks the predecessor links back from `goal`, then reverses them.
+fn retrace(came_from: HashMap<string, string>, start: string, goal: string) -> Vec<string> {
+    var backwards = [goal];
+    var town = goal;
+    while town != start {
+        town = came_from[town];
+        backwards.push(town);
+    }
+    sort.reverse(backwards)
+}
+
+fn main() {
+    println("Heap sort:");
+    println(f"  {heap_sort([42, 7, 19, 3, 25, 7, 88, 1, 56, 13]):?}");
+    println(f"  {heap_sort(["pear", "fig", "apple", "kiwi"]):?}");
+    println("");
+    println("Triage (urgency 1 first, then by arrival):");
+    let arrivals = [("Avery", 3), ("Blake", 1), ("Casey", 2), ("Devon", 1), ("Emery", 3)];
+    for (place, patient) in iter.enumerate(triage_order(arrivals).iter()) {
+        println(f"  {place + 1}. {patient}");
+    }
+    println("");
+    println("Shortest routes:");
+    let map = road_map([
+        ("Ashby", "Brook", 7),
+        ("Ashby", "Cedar", 9),
+        ("Ashby", "Fenwick", 14),
+        ("Brook", "Cedar", 10),
+        ("Brook", "Dunmore", 15),
+        ("Cedar", "Dunmore", 11),
+        ("Cedar", "Fenwick", 2),
+        ("Dunmore", "Elgin", 6),
+        ("Elgin", "Fenwick", 9),
+        // an island: no road joins it to the towns above
+        ("Grove", "Harlow", 4),
+    ]);
+    for goal in ["Elgin", "Fenwick", "Harlow"] {
+        match shortest_route(map, "Ashby", goal) {
+            .Some(route) => println(f"  Ashby -> {goal}: {route.km} km via {route.towns.join(" -> ")}"),
+            .None => println(f"  Ashby -> {goal}: unreachable"),
+        }
+    }
+}

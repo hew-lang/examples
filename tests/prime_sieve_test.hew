@@ -1,0 +1,44 @@
+// prime_sieve_test.hew — Tests for algorithms/prime_sieve.hew
+//
+// The last test checks the sieve against the prime generator in
+// algorithms/prime_gaps.hew, an independent implementation.
+//
+// Run: hew test tests/prime_sieve_test.hew
+
+import std.iter;
+
+import "../algorithms/prime_sieve.hew";
+
+import "../algorithms/prime_gaps.hew";
+
+#[test]
+fn sieve_lists_small_primes() {
+    assert(primes_below(20) == [2, 3, 5, 7, 11, 13, 17, 19]);
+}
+
+#[test]
+fn sieve_counts_known_totals() {
+    assert(primes_below(100).len() == 25);
+    assert(primes_below(1000).len() == 168);
+}
+
+#[test]
+fn sieve_below_two_is_empty() {
+    assert(primes_below(2).is_empty());
+    assert(primes_below(0).is_empty());
+    assert(primes_below(-5).is_empty());
+}
+
+#[test]
+fn sieve_excludes_its_limit() {
+    // 13 is prime but not below 13.
+    assert(!primes_below(13).contains(13));
+    assert(primes_below(14).contains(13));
+}
+
+#[test]
+fn sieve_agrees_with_the_prime_generator() {
+    let sieved = primes_below(5000);
+    let streamed: Vec<i64> = iter.collect(iter.take(primes(), sieved.len()));
+    assert(sieved == streamed);
+}

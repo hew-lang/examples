@@ -1,0 +1,57 @@
+// generators_test.hew — Tests for language/generators.hew, imported directly.
+//
+// Run: hew test tests/generators_test.hew
+import std.iter;
+
+import "../language/generators.hew";
+
+#[test]
+fn a_generator_yields_then_ends() {
+    let g = countdown(2);
+    assert(g.next() == .Some(2));
+    assert(g.next() == .Some(1));
+    assert(g.next() == .Some(0));
+    assert(g.next() == .None);
+}
+
+#[test]
+fn a_generator_drives_a_for_loop() {
+    var total = 0;
+    for n in countdown(4) {
+        total += n;
+    }
+    assert(total == 10);
+}
+
+#[test]
+fn take_bounds_an_infinite_generator() {
+    assert(iter.take(fibonacci(), 7).collect() == [0, 1, 1, 2, 3, 5, 8]);
+    assert(iter.take(primes(), 5).collect() == [2, 3, 5, 7, 11]);
+}
+
+#[test]
+fn is_prime_handles_the_small_cases() {
+    assert(!is_prime(0));
+    assert(!is_prime(1));
+    assert(is_prime(2));
+    assert(!is_prime(49));
+    assert(is_prime(97));
+}
+
+#[test]
+fn a_failing_generator_stops_after_the_first_error() {
+    var items = 0;
+    var failed = false;
+    for item in parse_all(["1", "2", "x", "4"]) {
+        items += 1;
+        failed = item.is_err();
+    }
+    assert(items == 3);
+    assert(failed);
+}
+
+#[test]
+fn sum_parsed_propagates_the_first_error() {
+    assert(sum_parsed(["1", "2", "3"]) == .Ok(6));
+    assert(sum_parsed(["1", "two", "3"]).is_err());
+}

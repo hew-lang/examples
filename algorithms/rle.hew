@@ -1,0 +1,117 @@
+// rle.hew — Run-length encoding: "AAABBBCCDA" -> "3A3B2C1D1A"
+//
+// Encoding splits the text into runs of one repeated symbol and writes each
+// run as its length followed by its symbol. A generator produces the runs
+// lazily, so the encoder never holds more than the run in progress.
+// Digits mark the run lengths, so text that itself contains a digit cannot
+// be encoded, and malformed encoded text cannot be decoded. Both directions
+// report these through `fails RleError`, and the caller chooses what to do.
+//
+// Hew features: a `gen fn` with state carried between `yield`s, iterating a
+//   string's characters with `for c in text`, `char.to_digit`, `Option` as a
+//   "digits seen so far" accumulator with `.take()` and `let ... else`, and
+//   typed errors with `impl Display`, `impl Error` and `?`.
+// Run: hew run algorithms/rle.hew
+// Tests: hew test tests/rle_test.hew
+
+pub type Run {
+    symbol: char;
+    length: i64;
+}
+
+pub enum RleError {
+    // The text holds a digit, which would read back as part of a length.
+    DigitInText(char);
+    // A symbol appeared with no length in front of it.
+    MissingLength(char);
+    // The text ended after a length, with no symbol to repeat.
+    MissingSymbol(i64);
+}
+
+impl Display for RleError {
+    fn fmt(self) -> string {
+        match self {
+            .DigitInText(digit) => f"'{digit}' cannot be encoded: digits mark run lengths",
+            .MissingLength(symbol) => f"symbol '{symbol}' has no run length",
+            .MissingSymbol(length) => f"run length {length} has no symbol",
+        }
+    }
+}
+
+impl Error for RleError {}
+
+// The runs of `text` in order: "AAB" yields A x2, then B x1.
+pub gen fn runs(text: string) -> Run {
+    var current: Option<Run> = .None;
+    for symbol in text {
+        match current {
+            .Some(run) if run.symbol == symbol => {
+                current = .Some(Run { ..run, length: run.length + 1 });
+            }
+            .Some(run) => {
+                yield run;
+                current = .Some(Run { symbol, length: 1 });
+            }
+            .None => {
+                current = .Some(Run { symbol, length: 1 });
+            }
+        }
+    }
+    if let .Some(run) = current {
+        yield run;
+    }
+}
+
+pub fn encode(text: string) -> string fails RleError {
+    var encoded = "";
+    for run in runs(text) {
+        if run.symbol.is_digit() {
+            return error .DigitInText(run.symbol);
+        }
+        encoded += f"{run.length}{run.symbol}";
+    }
+    encoded
+}
+
+pub fn decode(encoded: string) -> string fails RleError {
+    var decoded = "";
+    // The run length read so far, or None before its first digit.
+    var length: Option<i64> = .None;
+    for c in encoded {
+        if let .Some(digit) = c.to_digit(10) {
+            length = .Some((length ?? 0) * 10 + digit);
+            continue;
+        }
+        let .Some(count) = length.take() else {
+            return error .MissingLength(c);
+        };
+        decoded += f"{c}".repeat(count);
+    }
+    if let .Some(count) = length {
+        return error .MissingSymbol(count);
+    }
+    decoded
+}
+
+// The encoded text and what it decodes back to.
+fn round_trip(text: string) -> (string, string) fails RleError {
+    let encoded = encode(text)?;
+    (encoded, decode(encoded)?)
+}
+
+fn main() {
+    println("=== Run-Length Encoding ===");
+    for text in ["AAABBBCCDA", "ABCDEF", "AAAAAAAAAAAA", "ééé…", "", "R2D2"] {
+        match round_trip(text) {
+            .Ok((encoded, decoded)) => println(f"  \"{text}\" -> \"{encoded}\" -> \"{decoded}\""),
+            .Err(error) => println(f"  \"{text}\": {error}"),
+        }
+    }
+    println("Malformed input:");
+    for text in ["3AB", "2A5"] {
+        match decode(text) {
+            .Ok(decoded) => println(f"  \"{text}\" decoded to \"{decoded}\""),
+            .Err(error) => println(f"  \"{text}\": {error}"),
+        }
+    }
+}

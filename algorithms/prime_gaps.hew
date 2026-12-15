@@ -1,0 +1,101 @@
+// prime_gaps.hew — Lazy pipelines over an infinite stream of primes
+//
+// `primes()` is a generator that never ends: it yields each prime as it
+// finds it and only does more work when asked for the next one. `gaps()` and
+// `records()` wrap any stream and yield something new for each item, so the
+// questions below can be asked of "all primes" and stop as soon as they have
+// their answer.
+//
+// Hew features: `gen fn` with state that lives between yields, generators
+//   that consume other generators through an `Iterator` bound, `std.iter`
+//   adapters (`take`, `filter`, `find`, `collect`), and `break` out of a
+//   `for` over an infinite stream.
+// Run: hew run algorithms/prime_gaps.hew
+// Tests: hew test tests/prime_gaps_test.hew
+
+import std.iter;
+
+pub type Gap {
+    low: i64;
+    high: i64;
+}
+
+impl Gap {
+    package fn width(self) -> i64 {
+        self.high - self.low
+    }
+}
+
+// True when no prime in `found` up to sqrt(n) divides `n`. `found` must hold
+// every prime below `n`.
+fn survives_trial_division(found: Vec<i64>, n: i64) -> bool {
+    for p in found {
+        if p * p > n {
+            break;
+        }
+        if n % p == 0 {
+            return false;
+        }
+    }
+    true
+}
+
+// Every prime, in order, forever.
+pub gen fn primes() -> i64 {
+    var found: Vec<i64> = [];
+    var n = 2;
+    loop {
+        if survives_trial_division(found, n) {
+            found.push(n);
+            yield n;
+        }
+        n += 1;
+    }
+}
+
+// Consecutive pairs from `numbers`: (a, b), (b, c), (c, d), ...
+pub gen fn gaps<I: Iterator<Item = i64>>(consume numbers: I) -> Gap {
+    // Rebinding as `var` lets `next()` advance the stream.
+    var source = numbers;
+    var previous: Option<i64> = .None;
+    while let .Some(n) = source.next() {
+        if let .Some(low) = previous {
+            yield Gap { low, high: n };
+        }
+        previous = .Some(n);
+    }
+}
+
+// The gaps that are wider than every gap before them.
+pub gen fn records<I: Iterator<Item = Gap>>(consume stream: I) -> Gap {
+    // Rebinding as `var` lets `next()` advance the stream.
+    var source = stream;
+    var widest = 0;
+    while let .Some(gap) = source.next() {
+        if gap.width() > widest {
+            widest = gap.width();
+            yield gap;
+        }
+    }
+}
+
+fn main() {
+    println(f"First ten primes: {iter.collect(iter.take(primes(), 10)):?}");
+    println("First eight twin primes:");
+    for twin in iter.take(iter.filter(gaps(primes()), |g: Gap| g.width() == 2), 8) {
+        println(f"  ({twin.low}, {twin.high})");
+    }
+    let wide = iter.find(gaps(primes()), |g: Gap| g.width() >= 50).expect("the primes never run out");
+    println(f"First gap of 50 or more: {wide.low} -> {wide.high}");
+    println("Record gaps below 10000:");
+    var widths: Vec<i64> = [];
+    for gap in records(gaps(primes())) {
+        if gap.high >= 10000 {
+            break;
+        }
+        widths.push(gap.width());
+        println(f"  {gap.width()} after {gap.low}");
+    }
+    // OEIS A005250, the record prime gaps.
+    assert(widths == [1, 2, 4, 6, 8, 14, 18, 20, 22, 34, 36], "record gaps match A005250");
+}

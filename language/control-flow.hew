@@ -1,0 +1,129 @@
+// control-flow.hew — Pattern-driven control flow and labelled loops
+//
+// Patterns are not only for `match`: `let ... else`, `if let` and `while let`
+// unpack a value and branch on its shape in one step. Loops can be labelled,
+// so an inner loop can leave or skip an outer one.
+//
+// Hew features:
+//   - `let PATTERN = value else { ... }` to unpack or leave early
+//   - chained conditions: `if let ... && test`
+//   - `match` with guards, and `if` as an expression
+//   - `while let` to loop while a pattern keeps matching
+//   - labelled loops: `@outer: for ...` with `break @outer` / `continue @outer`
+//   - `while` for a condition-driven loop, and ranges with `.rev()` and
+//     `.step_by()`
+// Run:    hew run language/control-flow.hew
+// Tests:  hew test tests/control_flow_test.hew
+import std.string;
+
+pub type Reading {
+    sensor: string;
+    value: i64;
+}
+
+// `let ... else` keeps the happy path unindented.
+pub fn parse_reading(line: string) -> Option<Reading> {
+    let .Some(colon) = line.find(":") else {
+        return .None;
+    };
+    let sensor = line[..colon].trim();
+    let .Ok(value) = line[colon + 1..].trim().to_int() else {
+        return .None;
+    };
+    .Some(Reading { sensor, value })
+}
+
+pub fn grade(score: i64) -> string {
+    match score {
+        s if s >= 90 => "A",
+        s if s >= 80 => "B",
+        s if s >= 70 => "C",
+        _ => "F",
+    }
+}
+
+// Stop when the sequence reaches one, exhausts the step budget or would
+// exceed i64. Non-positive integers are outside the sequence's domain.
+pub fn collatz_steps(start: i64, limit: i64) -> Option<i64> {
+    if start <= 0 || limit < 0 {
+        return .None;
+    }
+    var n = start;
+    var steps = 0;
+    while n != 1 && steps < limit {
+        if n % 2 == 0 {
+            n /= 2;
+        } else {
+            let tripled = n.checked_mul(3)?;
+            n = tripled.checked_add(1)?;
+        }
+        steps += 1;
+    }
+    if n == 1 { .Some(steps) } else { .None }
+}
+
+// Totals of the rows with no negative reading. A bad row is dropped whole:
+// `continue @rows` skips the rest of the row and the push after the inner loop.
+pub fn clean_row_totals(rows: Vec<Vec<i64>>) -> Vec<i64> {
+    var totals: Vec<i64> = [];
+    @rows: for row in rows {
+        var sum = 0;
+        for cell in row {
+            if cell < 0 {
+                continue @rows;
+            }
+            sum += cell;
+        }
+        totals.push(sum);
+    }
+    totals
+}
+
+fn main() {
+    println("Let-else and chained if-let:");
+    for line in ["temp: 21", "humidity: 140", "garbage", "temp: hot"] {
+        // Bind, test the bound value, and only then act.
+        if let .Some(r) = parse_reading(line) && r.value <= 100 {
+            println(f"  \"{line}\" -> {r.sensor} = {r.value}");
+        } else {
+            println(f"  \"{line}\" -> rejected");
+        }
+    }
+    println("");
+    println("Match with guards:");
+    for score in [95, 82, 71, 40] {
+        println(f"  {score} -> {grade(score)}");
+    }
+    println("");
+    println("While let splitting a path:");
+    var rest = "usr/local/share/hew";
+    while let .Some(slash) = rest.find("/") {
+        println(f"  segment {rest[..slash]}");
+        rest = rest[slash + 1..];
+    }
+    println(f"  last segment {rest}");
+    println("");
+    println("Labelled loops:");
+    let grid = [[3, 4, 5], [1, -2, 9], [7, 8, 6]];
+    println(f"  totals of clean rows: {clean_row_totals(grid):?}");
+    var first_big: Option<(i64, i64)> = .None;
+    @scan: for r in 0..grid.len() {
+        for c in 0 .. grid[r].len() {
+            if grid[r][c] > 8 {
+                first_big = .Some((r, c));
+                break @scan; // leave both loops at once
+            }
+        }
+    }
+    println(f"  first reading above 8 at (row, column) {first_big:?}");
+    println("");
+    println("Ranges and while:");
+    print("  countdown by 3:");
+    for n in (0..=12).rev().step_by(3) {
+        print(f" {n}");
+    }
+    println("");
+    if let .Some(steps) = collatz_steps(27, 200) {
+        println(f"  27 reaches 1 after {steps} Collatz steps");
+    }
+}

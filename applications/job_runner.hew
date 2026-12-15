@@ -1,0 +1,202 @@
+// job_runner.hew — Retrying jobs by the kind of failure a worker reports
+//
+// A batch of jobs runs in rounds on a small pool of worker actors. What
+// happens after an attempt depends on how it ended, as the caller sees it:
+//   - the handler replied: the job is done;
+//   - the handler failed with `WorkError.Transient`: worth another attempt;
+//   - the handler failed with `WorkError.Permanent`: the input is wrong, so
+//     the job fails at once;
+//   - the worker crashed: worth another attempt on its replacement;
+//   - any other failure, such as a dead worker: the job fails.
+// A job gets at most three attempts.
+//
+// The work itself is small: each job sums the numbers in its input text. To
+// show retries without randomness, a job can be told to fail its first few
+// attempts as if its worker were overloaded. One job's sum overflows `i64`,
+// which traps and crashes the worker that runs it. The pool and its restarts
+// are covered in supervision/worker-pool.hew, and a retry policy as a
+// `machine` in machines/retry_comparison.hew.
+//
+// Hew features:
+//   - a handler declared `fails WorkError`: the caller gets a
+//     `Result<i64, ActorError<WorkError>>`, and one `match` tells the
+//     handler's own errors (`.Failed(e)`) apart from a crash
+//   - a `Status` enum per job, updated by a plain `decide` function
+//   - `fork` each call, then `await` the Vec of tasks: the replies come back
+//     in starting order, so the output is deterministic
+// Run:    hew run applications/job_runner.hew
+// Output: each round's failures, then every job's result; the runtime also
+//         reports each worker crash on stderr
+// Tests:  hew test tests/job_runner_test.hew
+import std.iter;
+
+import std.string;
+
+pub const MAX_ATTEMPTS: i64 = 3;
+
+type Work {
+    name: string;
+    input: string;
+    // How many attempts fail with a transient error before one succeeds.
+    flaky_attempts: i64;
+}
+
+pub enum WorkError {
+    // The same input may succeed next time.
+    Transient(string);
+    // The input itself is wrong.
+    Permanent(string);
+}
+
+impl Display for WorkError {
+    fn fmt(self) -> string {
+        match self {
+            .Transient(why) => why,
+            .Permanent(why) => why,
+        }
+    }
+}
+
+impl Error for WorkError {}
+
+actor Worker {
+    receive fn run(work: Work, attempt: i64) -> i64 fails WorkError {
+        if attempt <= work.flaky_attempts {
+            return error .Transient("the worker was overloaded");
+        }
+        var total = 0;
+        for word in work.input.split(" ") {
+            // Overflowing `i64` traps, which crashes this worker.
+            total += word.to_int() handle _ {
+                return error .Permanent(f"`{word}` is not a number");
+            };
+        }
+        total
+    }
+}
+
+pub supervisor WorkerPool {
+    strategy: simple_one_for_one;
+    intensity: 10 within 60s;
+    pool workers: Worker count: 3;
+}
+
+// Where a job stands between rounds.
+pub enum Status {
+    Waiting { attempts: i64; }
+    Done { value: i64; attempts: i64; }
+    Failed { reason: string; attempts: i64; }
+}
+
+// Whether another attempt could end differently.
+fn retryable(e: ActorError<WorkError>) -> bool {
+    match e {
+        .Failed(.Transient(_)) => true,
+        .Failed(.Permanent(_)) => false,
+        // The worker crashed; the supervisor replaces it, and summing is
+        // safe to repeat.
+        .Trapped(_) => true,
+        // Any other failure would recur on the next attempt.
+        _ => false,
+    }
+}
+
+fn reason(e: ActorError<WorkError>) -> string {
+    match e {
+        .Failed(work_error) => f"{work_error}",
+        other => f"{other}",
+    }
+}
+
+// A job's status once attempt number `attempt` has ended with `reply`.
+pub fn decide(attempt: i64, reply: Result<i64, ActorError<WorkError>>) -> Status {
+    match reply {
+        .Ok(value) => .Done { value, attempts: attempt },
+        .Err(e) if retryable(e) && attempt < MAX_ATTEMPTS => .Waiting { attempts: attempt },
+        .Err(e) => .Failed { reason: reason(e), attempts: attempt },
+    }
+}
+
+// The next attempt number of a waiting job.
+fn next_attempt(status: Status) -> Option<i64> {
+    match status {
+        .Waiting { attempts } => .Some(attempts + 1),
+        _ => .None,
+    }
+}
+
+// One attempt at one job: its index in the queue and the attempt number.
+pub type Dispatch {
+    job: i64;
+    attempt: i64;
+}
+
+// Up to `limit` waiting jobs, in queue order.
+pub fn next_batch(jobs: Vec<Status>, limit: i64) -> Vec<Dispatch> {
+    var batch: Vec<Dispatch> = [];
+    for job in 0..jobs.len() {
+        if let .Some(attempt) = next_attempt(jobs[job]) && batch.len() < limit {
+            batch.push(Dispatch { job, attempt });
+        }
+    }
+    batch
+}
+
+fn main() {
+    let work = [
+        // Each job's input, and how many of its attempts fail on purpose.
+        Work { name: "invoice-17", input: "120 45 300", flaky_attempts: 0 },
+        Work { name: "invoice-18", input: "75 25", flaky_attempts: 1 },
+        Work { name: "refunds", input: "10 -4 -6", flaky_attempts: 0 },
+        Work { name: "ledger", input: "1000 2000 3000", flaky_attempts: 2 },
+        Work { name: "import", input: "5 five 6", flaky_attempts: 0 },
+        Work { name: "backfill", input: "1 1 1", flaky_attempts: 5 },
+        Work { name: "totals", input: "9223372036854775807 1", flaky_attempts: 0 },
+    ];
+    let pool = spawn WorkerPool;
+    let workers = pool.workers;
+    var jobs: Vec<Status> = [Status.Waiting { attempts: 0 }; work.len()];
+    var round = 0;
+    loop {
+        // One job per worker, so a crash fails only its own job.
+        let batch = next_batch(jobs, workers.len());
+        if batch.is_empty() {
+            break;
+        }
+        round += 1;
+        println(f"round {round}: {batch.len()} jobs on {workers.len()} workers");
+        // A worker that crashed last round is being replaced; wait for it.
+        for w in 0..workers.len() {
+            restarted(workers[w]);
+        }
+        // Start every call before waiting for any.
+        let first = batch[0];
+        var calls = [fork workers[0].run(work[first.job], first.attempt)];
+        for k in 1..batch.len() {
+            calls.push(fork workers[k].run(work[batch[k].job], batch[k].attempt));
+        }
+        let replies = await calls;
+        for (k, d) in iter.enumerate(batch.iter()) {
+            jobs[d.job] = decide(d.attempt, replies[k]);
+            if let .Err(e) = replies[k] {
+                let next = match jobs[d.job] {
+                    .Waiting { .. } => "will retry",
+                    _ => "giving up",
+                };
+                println(f"  {work[d.job].name}: attempt {d.attempt} failed ({reason(e)}), {next}");
+            }
+        }
+    }
+    println("");
+    println("Results:");
+    for (i, job) in iter.enumerate(jobs.iter()) {
+        let name = work[i].name.pad_right(11, ' ');
+        match job {
+            .Done { value, attempts } => println(f"  {name} done    total {value} after {attempts} attempt(s)"),
+            .Failed { reason, attempts } => println(f"  {name} failed  {reason} after {attempts} attempt(s)"),
+            .Waiting { .. } => println(f"  {name} still waiting"),
+        }
+    }
+    stop(pool);
+    stopped(pool);
+}

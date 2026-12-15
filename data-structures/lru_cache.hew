@@ -1,0 +1,176 @@
+// lru_cache.hew — A least-recently-used cache, as a generic actor
+//
+// An LRU cache holds at most `capacity` entries. Reading or writing an entry
+// makes it the newest; when the cache is full, a new entry evicts the oldest.
+// The classic layout keeps both operations O(1): a hash map finds an entry by
+// key, and a doubly linked list through the entries keeps them in recency
+// order. Here each entry records the keys of its older and newer neighbours,
+// so the list needs no separate nodes or indices.
+//
+// The cache is an actor because a cache is shared state: many tasks read and
+// fill it at once. The actor runs one handler at a time, so the map and the
+// list can never be seen half-updated, and there is no lock to forget.
+// `LruCache<K, V>` is generic; `spawn LruCache<string, string> { .. }` picks
+// the types.
+//
+// Hew features: a generic actor with trait bounds, private helper fns inside
+//   an actor, `Option` links, `let ... else`, and batch `fork`/`await`.
+// Run: hew run data-structures/lru_cache.hew
+// Output: each request as a hit or a miss (with any eviction), the recency
+//   order, a concurrent read count, then the hit, miss and eviction totals.
+// Tests: hew test tests/lru_cache_test.hew
+
+pub type CacheStats {
+    hits: i64;
+    misses: i64;
+    evictions: i64;
+}
+
+pub type Slot<K, V> {
+    value: V;
+    older: Option<K>;
+    newer: Option<K>;
+}
+
+pub actor LruCache<K: Hash + Eq + Clone, V: Clone> {
+    let capacity: i64;
+    var slots: HashMap<K, Slot<K, V>> = HashMap.new();
+    var newest: Option<K> = .None;
+    var oldest: Option<K> = .None;
+    var counts: CacheStats = CacheStats { hits: 0, misses: 0, evictions: 0 };
+
+    // A hit also makes the entry the newest.
+    receive fn get(key: K) -> Option<V> {
+        let .Some(slot) = detach(key) else {
+            counts.misses += 1;
+            return .None;
+        };
+        counts.hits += 1;
+        attach_newest(key, slot.value);
+        .Some(slot.value)
+    }
+
+    // Stores `value` as the newest entry. When that takes the cache past
+    // `capacity`, the oldest entry leaves and its key is returned.
+    receive fn put(key: K, value: V) -> Option<K> {
+        let _ = detach(key);
+        attach_newest(key, value);
+        let .Some(victim) = oldest else {
+            return .None;
+        };
+        if slots.len() <= capacity {
+            return .None;
+        }
+        let _ = detach(victim);
+        counts.evictions += 1;
+        .Some(victim)
+    }
+
+    receive fn len() -> i64 {
+        slots.len()
+    }
+
+    // Keys from newest to oldest, following the `older` links.
+    receive fn keys_by_recency() -> Vec<K> {
+        var keys: Vec<K> = [];
+        var cursor = newest;
+        while let .Some(key) = cursor {
+            keys.push(key);
+            cursor = slots[key].older;
+        }
+        keys
+    }
+
+    receive fn stats() -> CacheStats {
+        counts
+    }
+
+    // Removes `key` from the map and closes the gap it leaves in the list.
+    fn detach(key: K) -> Option<Slot<K, V>> {
+        let .Some(slot) = slots.remove(key) else {
+            return .None;
+        };
+        match slot.older {
+            .Some(older) => set_newer(older, slot.newer),
+            .None => {
+                oldest = slot.newer;
+            }
+        }
+        match slot.newer {
+            .Some(newer) => set_older(newer, slot.older),
+            .None => {
+                newest = slot.older;
+            }
+        }
+        .Some(slot)
+    }
+
+    fn attach_newest(key: K, value: V) {
+        if let .Some(previous) = newest {
+            set_newer(previous, .Some(key));
+        }
+        slots.insert(key, Slot { value, older: newest, newer: .None });
+        newest = .Some(key);
+        if oldest.is_none() {
+            oldest = .Some(key);
+        }
+    }
+
+    fn set_newer(key: K, newer: Option<K>) {
+        var slot = slots[key];
+        slot.newer = newer;
+        slots.insert(key, slot);
+    }
+
+    fn set_older(key: K, older: Option<K>) {
+        var slot = slots[key];
+        slot.older = older;
+        slots.insert(key, slot);
+    }
+}
+
+// Stands in for a slow remote lookup; the answer depends only on the city.
+fn forecast_for(city: string) -> string {
+    var seed = 0;
+    for c in city {
+        seed += c.as_i64();
+    }
+    f"{seed % 25 - 5}°C"
+}
+
+// Read-through: answer from the cache, or load and remember the answer.
+fn forecast(cache: LruCache<string, string>, city: string) -> string {
+    if let .Some(cached) = cache.get(city).expect("cache is running") {
+        println(f"  {city}: hit, {cached}");
+        return cached;
+    }
+    let fresh = forecast_for(city);
+    match cache.put(city, fresh).expect("cache is running") {
+        .Some(evicted) => println(f"  {city}: miss, loaded {fresh}, evicted {evicted}"),
+        .None => println(f"  {city}: miss, loaded {fresh}"),
+    }
+    fresh
+}
+
+fn main() {
+    let cache = spawn LruCache<string, string> { capacity: 3 };
+    println("Requests against a cache of 3:");
+    for city in ["Ottawa", "Regina", "Halifax", "Ottawa", "Victoria", "Regina", "Ottawa", "Iqaluit"] {
+        let _ = forecast(cache, city);
+    }
+    let order = cache.keys_by_recency().expect("cache is running");
+    println(f"  newest to oldest: {order:?}");
+    // Three tasks read at once. The actor serves them one at a time, so every
+    // read sees a whole cache; the order they are served in may vary, so only
+    // the totals are printed.
+    let reads = await fork [cache.get("Ottawa"), cache.get("Iqaluit"), cache.get("Halifax")];
+    var found = 0;
+    for read in reads {
+        if read.expect("cache is running").is_some() {
+            found += 1;
+        }
+    }
+    println(f"Concurrent reads: {found} of {reads.len()} found");
+    let stats = cache.stats().expect("cache is running");
+    println(f"Totals: {stats.hits} hits, {stats.misses} misses, {stats.evictions} evictions");
+}

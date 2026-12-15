@@ -1,0 +1,282 @@
+// md-renderer.hew — Markdown to HTML, driven by a state machine
+//
+// A Markdown document is a sequence of lines, but what a line means depends
+// on where you are: inside a code fence `# x` is code, after a paragraph a
+// plain line continues it, after a list item it starts a new paragraph. This
+// renderer keeps that context in a `machine`:
+//
+//   - each line is classified into a typed event (`Heading`, `Item`, ...),
+//   - the `Blocks` machine decides which block is open and when it closes,
+//   - when a block closes, its `exit` hook emits the finished block as a
+//     typed output, and
+//   - `render_block` turns each output into HTML, with inline formatting.
+//
+// The machine is pure, so it only describes structure; escaping and inline
+// markup happen in ordinary functions outside it.
+//
+// Supported: headings (h1-h6), paragraphs, **bold**, *italic*, `code`,
+// [links](url), unordered lists, fenced code blocks with a language,
+// horizontal rules and blockquotes.
+//
+// Hew features:
+//   - a `machine` with a composite state (`Prose`) whose rules cover every
+//     block inside it, and `exit` hooks that emit the finished block
+//   - fielded events and states, spread (`[..state.lines, text]`) to extend
+//     the open block, and `default { state }` for the cells left unlisted
+//   - the generated `Blocks.Event` and `BlocksOutput` types, matched like any
+//     enum
+//   - a position cursor over the line for inline markup: `get`, `find_from`,
+//     range slices and `?` on `Option`
+// Run:    hew run md-renderer/md-renderer.hew -- md-renderer/test.md
+//         (with no argument it reads md-renderer/test.md from the current
+//         directory, so run it from the repository root)
+// Output: the document as HTML, one element per block
+// Tests:  hew test tests/md_renderer_test.hew
+import std.fs;
+
+import std.os;
+
+machine Blocks {
+    events {
+        Blank;
+        Rule;
+        Fence { lang: string; }
+        Heading { level: i64; text: string; }
+        Item { text: string; }
+        Quote { text: string; }
+        Text { text: string; }
+        End;
+    }
+    emits {
+        Paragraph { lines: Vec<string>; }
+        List { items: Vec<string>; }
+        Quote { lines: Vec<string>; }
+        Code { lang: string; lines: Vec<string>; }
+        Heading { level: i64; text: string; }
+        Rule;
+    }
+
+    // Everything outside a code fence. The group's rules apply to every
+    // block inside it: a heading, rule, blank line or fence closes whatever
+    // block is open (its `exit` hook emits it) and then does its own work.
+    state Prose {
+        initial state Idle;
+        state Para {
+            lines: Vec<string>;
+            exit {
+                emit Paragraph { lines: state.lines };
+            }
+        }
+        state List {
+            items: Vec<string>;
+            exit {
+                emit List { items: state.items };
+            }
+        }
+        state Quoted {
+            lines: Vec<string>;
+            exit {
+                emit Quote { lines: state.lines };
+            }
+        }
+
+        on Heading: _ => Idle {
+            emit Heading { level: event.level, text: event.text };
+            Idle
+        }
+        on Rule: _ => Idle {
+            emit Rule;
+            Idle
+        }
+        on Blank: _ => Idle;
+        on End: _ => Idle;
+        on Fence { lang }: _ => Code { lang, lines: [] }
+        on Text { text }: _ => Para { lines: [text] }
+        on Item { text }: _ => List { items: [text] }
+        on Quote { text }: _ => Quoted { lines: [text] }
+    }
+
+    // A fenced code block. The driver classifies every line inside a fence as
+    // `Text` or `Fence`, so the block events never arrive here.
+    state Code {
+        lang: string;
+        lines: Vec<string>;
+        exit {
+            emit Code { lang: state.lang, lines: state.lines };
+        }
+    }
+
+    // Continuing lines extend the open block instead of starting a new one.
+    on Text { text }: Para => Para { lines: [..state.lines, text] }
+    on Item { text }: List => List { items: [..state.items, text] }
+    on Quote { text }: Quoted => Quoted { lines: [..state.lines, text] }
+    on Text { text }: Code => Code { lang: state.lang, lines: [..state.lines, text] }
+    on Fence: Code => Idle;
+    on End: Code => Idle;
+
+    default { state }
+}
+
+// ── Line classification ─────────────────────────────────────────────────
+// `## Title` is a level-2 heading; `##Title` and `####### x` are not headings.
+pub fn heading_level(line: string) -> Option<i64> {
+    var level = 0;
+    while line.get(level) == .Some('#') {
+        level += 1;
+    }
+    match line.get(level) {
+        .Some(' ') if level >= 1 && level <= 6 => .Some(level),
+        _ => .None,
+    }
+}
+
+fn classify(line: string, in_code: bool) -> Blocks.Event {
+    if line.starts_with("```") {
+        return .Fence { lang: line[3..].trim() };
+    }
+    if in_code {
+        return .Text { text: line };
+    }
+    if line.trim().is_empty() {
+        return .Blank;
+    }
+    if line == "---" || line == "***" || line == "___" {
+        return .Rule;
+    }
+    if let .Some(level) = heading_level(line) {
+        return .Heading { level, text: line[level..].trim() };
+    }
+    if line.starts_with("- ") || line.starts_with("* ") {
+        return .Item { text: line[2..].trim() };
+    }
+    if line.starts_with("> ") {
+        return .Quote { text: line[2..].trim() };
+    }
+    .Text { text: line.trim() }
+}
+
+// ── Inline formatting ───────────────────────────────────────────────────
+fn escape_char(c: char) -> string {
+    match c {
+        '&' => "&amp;",
+        '<' => "&lt;",
+        '>' => "&gt;",
+        _ => f"{c}",
+    }
+}
+
+fn escape(text: string) -> string {
+    var html = "";
+    for c in text {
+        html += escape_char(c);
+    }
+    html
+}
+
+fn escape_attr(text: string) -> string {
+    escape(text).replace("\"", "&quot;")
+}
+
+// If `open` occurs in `text` at `start`, the text between it and the next
+// `close`, and the position just past that `close`:
+// `delimited("a **hi** b", 2, "**", "**")` is `("hi", 8)`.
+fn delimited(text: string, start: i64, open: string, close: string) -> Option<(string, i64)> {
+    if !text[start..].starts_with(open) {
+        return .None;
+    }
+    let inner = start + open.len();
+    let end = text.find_from(close, inner)?;
+    .Some((text[inner..end], end + close.len()))
+}
+
+// One inline element: its HTML and the position just past it in the source.
+type Span {
+    html: string;
+    end: i64;
+}
+
+// Recognize the inline element that starts at `start`, if any. Bold is tried
+// before italic so `**` wins.
+fn inline_span(text: string, start: i64) -> Option<Span> {
+    if let .Some((code, end)) = delimited(text, start, "`", "`") {
+        return .Some(Span { html: f"<code>{escape(code)}</code>", end });
+    }
+    if let .Some((inner, end)) = delimited(text, start, "**", "**") {
+        return .Some(Span { html: f"<strong>{inline(inner)}</strong>", end });
+    }
+    if let .Some((inner, end)) = delimited(text, start, "*", "*") {
+        return .Some(Span { html: f"<em>{inline(inner)}</em>", end });
+    }
+    let (label, after_label) = delimited(text, start, "[", "]")?;
+    let (url, end) = delimited(text, after_label, "(", ")")?;
+    .Some(Span { html: f"<a href=\"{escape_attr(url)}\">{inline(label)}</a>", end })
+}
+
+pub fn inline(text: string) -> string {
+    var html = "";
+    var pos = 0;
+    while let .Some(c) = text.get(pos) {
+        if let .Some(span) = inline_span(text, pos) {
+            html += span.html;
+            pos = span.end;
+        } else {
+            html += escape_char(c);
+            pos += 1;
+        }
+    }
+    html
+}
+
+// ── Block rendering ─────────────────────────────────────────────────────
+// `BlocksOutput` is the type the compiler generates from the `emits` block.
+fn render_block(block: BlocksOutput) -> string {
+    match block {
+        .Paragraph { lines } => f"<p>{inline(lines.join(" "))}</p>",
+        .List { items } => {
+            var html = "<ul>\n";
+            for item in items {
+                html += f"<li>{inline(item)}</li>\n";
+            }
+            html + "</ul>"
+        }
+        .Quote { lines } => f"<blockquote>{inline(lines.join(" "))}</blockquote>",
+        .Code { lang, lines } => {
+            let class = if lang.is_empty() {
+                ""
+            } else {
+                f" class=\"language-{escape_attr(lang)}\""
+            };
+            f"<pre><code{class}>{escape(lines.join("\n"))}</code></pre>"
+        }
+        .Heading { level, text } => f"<h{level}>{inline(text)}</h{level}>",
+        .Rule => "<hr>",
+    }
+}
+
+fn render_blocks(blocks: Vec<BlocksOutput>) -> string {
+    var html = "";
+    for block in blocks {
+        html += render_block(block) + "\n";
+    }
+    html
+}
+
+pub fn render_markdown(md: string) -> string {
+    var blocks: Blocks = .Idle;
+    var html = "";
+    for line in md.lines() {
+        let in_code = match blocks {
+            .Code { .. } => true,
+            _ => false,
+        };
+        html += render_blocks(blocks.step(classify(line, in_code)).expect("machine event settles within its transition limit").outputs);
+    }
+    html + render_blocks(blocks.step(.End).expect("machine event settles within its transition limit").outputs)
+}
+
+// A failing `main` prints `error: ...` to stderr and exits with status 1.
+fn main() fails dyn Error {
+    let path = os.args().get(1) ?? "md-renderer/test.md";
+    let md = fs.read(path).context(f"reading {path}")?;
+    print(render_markdown(md));
+}

@@ -1,0 +1,39 @@
+// Count visits one message at a time. Each caller gets the running total.
+// Run: hew run actors/counter.hew
+pub actor Counter {
+    let name: string;
+    var count: i64 = 0;
+
+    // Each reply includes this update.
+    receive fn add(n: i64) -> i64 {
+        count += n;
+        count
+    }
+
+    // A query: replies with a value.
+    receive fn total() -> i64 {
+        count
+    }
+
+    // Runs once, after `stop` is requested and queued messages have drained.
+    #[on(stop)]
+    fn closing() {
+        println(f"{name}: stopping at {count}");
+    }
+}
+
+fn main() {
+    let visits = spawn Counter { name: "visits" };
+    for n in [10, 20, 12] {
+        let total = visits.add(n).expect("counter is running");
+        println(f"after +{n}: {total}");
+    }
+    // Ask the actor to stop, then wait for its cleanup to finish.
+    stop(visits);
+    stopped(visits);
+    // A stopped actor still has a handle, but calls on it now fail.
+    match visits.total() {
+        .Ok(total) => println(f"still counting: {total}"),
+        .Err(error) => println(f"after stop: {error}"),
+    }
+}

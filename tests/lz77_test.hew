@@ -1,0 +1,54 @@
+// lz77_test.hew — Tests for applications/lz77.hew, imported directly
+//
+// Run: hew test tests/lz77_test.hew
+import "../applications/lz77.hew";
+
+fn round_trips(text: string) -> bool {
+    decode(encode(text)) == .Ok(text)
+}
+
+#[test]
+fn empty_text_has_no_tokens() {
+    assert(encode("").is_empty());
+    assert(round_trips(""));
+}
+
+#[test]
+fn text_without_repeats_stays_literal() {
+    assert(show(encode("no repeats")) == "no repeats");
+}
+
+#[test]
+fn a_run_becomes_one_overlapping_copy() {
+    let tokens = encode("aaaaaaaa");
+    assert(tokens == [Token.Literal('a'), Token.Copy { offset: 1, length: 7 }]);
+    assert(round_trips("aaaaaaaa"));
+}
+
+#[test]
+fn repeated_phrases_become_copies() {
+    assert(show(encode("abcabcabc")) == "abc<3,6>");
+}
+
+#[test]
+fn short_matches_stay_literal() {
+    assert(show(encode("abxab")) == "abxab");
+}
+
+#[test]
+fn mixed_text_round_trips() {
+    for text in ["abracadabra abracadabra", "héllo héllo wörld", "the quick brown fox jumps over the lazy dog the quick brown fox"] {
+        assert(round_trips(text));
+    }
+}
+
+#[test]
+fn any_text_round_trips(text: string) {
+    assert(round_trips(text));
+}
+
+#[test]
+fn a_copy_before_the_start_is_corrupt() {
+    let corrupt = [Token.Literal('a'), Token.Copy { offset: 2, length: 3 }];
+    assert(decode(corrupt).err() == .Some(DecodeError.BadOffset { offset: 2, produced: 1 }));
+}

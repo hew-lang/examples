@@ -1,0 +1,37 @@
+// maze_test.hew — Tests for algorithms/maze.hew
+//
+// Run: hew test tests/maze_test.hew
+
+import std.math;
+
+import std.random;
+
+import "../algorithms/maze.hew";
+
+fn is_one_step(from: Cell, to: Cell) -> bool {
+    math.abs(from.row - to.row) + math.abs(from.col - to.col) == 1
+}
+
+#[test]
+fn the_route_walks_open_cells_from_start_to_goal() {
+    random.seed(7);
+    let maze = generate();
+    let route = solve(maze).expect("a generated maze connects every cell");
+    assert(route[0] == start());
+    assert(route[route.len() - 1] == goal());
+    for i in 0 .. route.len() - 1 {
+        assert(is_one_step(route[i], route[i + 1]));
+    }
+    for cell in route {
+        assert(!maze.is_wall(cell));
+    }
+}
+
+#[test]
+fn a_walled_in_goal_has_no_route() {
+    random.seed(7);
+    var maze = generate();
+    let end = goal();
+    maze.walls[end.row][end.col] = true;
+    assert(solve(maze).is_none());
+}

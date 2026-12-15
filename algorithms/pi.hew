@@ -1,0 +1,64 @@
+// pi.hew — Two series for pi, and how fast each converges
+//
+// The Leibniz series gains roughly one correct digit per tenfold increase
+// in terms. The Bailey–Borwein–Plouffe (BBP) formula gains more than one
+// digit per term, so a dozen terms reach the limit of `f64`.
+//
+// Hew features: `f64` arithmetic, `as` conversions, `std.math`, and padding
+//   a fractional part with `std.string`.
+// Run: hew run algorithms/pi.hew
+// Output: each series' estimate and error after a growing number of terms.
+// Tests: hew test tests/pi_test.hew
+
+import std.math;
+
+import std.string;
+
+// Leibniz: pi/4 = 1 - 1/3 + 1/5 - 1/7 + ...
+pub fn leibniz(terms: i64) -> f64 {
+    var sum = 0.0;
+    var sign = 1.0;
+    for k in 0..terms {
+        sum += sign / (2.0 * k as f64 + 1.0);
+        sign = -sign;
+    }
+    sum * 4.0
+}
+
+// BBP: pi = sum over k of 16^-k * (4/(8k+1) - 2/(8k+4) - 1/(8k+5) - 1/(8k+6))
+pub fn bbp(terms: i64) -> f64 {
+    var sum = 0.0;
+    var scale = 1.0;
+    for k in 0..terms {
+        let k8 = 8.0 * k as f64;
+        sum += scale * (4.0 / (k8 + 1.0) - 2.0 / (k8 + 4.0) - 1.0 / (k8 + 5.0) - 1.0 / (k8 + 6.0));
+        scale /= 16.0;
+    }
+    sum
+}
+
+// A positive `x` to a fixed number of decimal places: f-strings print only
+// six significant digits, which would hide most of the convergence.
+pub fn decimals(x: f64, places: i64) -> string {
+    let unit = math.pow(10.0, places as f64) as i64;
+    let scaled = math.round(x * unit as f64) as i64;
+    f"{scaled / unit}.{f"{scaled % unit}".pad_left(places, '0')}"
+}
+
+fn report(terms: i64, estimate: f64) {
+    let error = math.abs(estimate - math.pi());
+    println(f"  {f"{terms}".pad_left(8, ' ')} terms: {decimals(estimate, 12)}  error = {error}");
+}
+
+fn main() {
+    println(f"=== Computing pi (reference {decimals(math.pi(), 12)}) ===");
+    println("--- Leibniz series ---");
+    for terms in [10, 100, 1000, 10000, 100000, 1000000] {
+        report(terms, leibniz(terms));
+    }
+    println("--- BBP formula ---");
+    for terms in [1, 2, 4, 8, 12] {
+        report(terms, bbp(terms));
+    }
+    assert(math.abs(bbp(12) - math.pi()) < 1.0e-10, "twelve BBP terms reach f64 precision");
+}

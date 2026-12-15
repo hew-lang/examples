@@ -1,0 +1,144 @@
+// binary_search_tree.hew — A persistent, generic binary search tree
+//
+// Every node holds a key, with smaller keys in its left subtree and larger
+// ones in its right, so a lookup follows one path down from the root. The
+// tree is persistent: `insert` and `remove` return a new tree and leave the
+// old one intact, which suits Hew's value semantics. Removing a node with two
+// children replaces its key with its in-order successor.
+//
+// Hew features: a self-referential generic `indirect enum Tree<T>` (no index
+//   arenas, no null pointers), methods in `impl<T: Ord + Clone> Tree<T>` so
+//   any ordered key type works, `Option<T>` for "an empty tree has no
+//   minimum", and a recursive `gen fn` that yields the keys in sorted order,
+//   lazily.
+// Run: hew run data-structures/binary_search_tree.hew
+// Output: the tree's size, height and keys, two lookups, an insert and a
+//   remove that leave the original untouched, then a tree of strings.
+// Tests: hew test tests/binary_search_tree_test.hew
+
+import std.iter;
+
+import std.math;
+
+pub indirect enum Tree<T> {
+    Empty;
+    Node(Tree<T>, T, Tree<T>);
+}
+
+impl<T: Ord + Clone> Tree<T> {
+    package fn from_values(values: Vec<T>) -> Tree<T> {
+        var tree: Tree<T> = .Empty;
+        for value in values {
+            tree = tree.insert(value);
+        }
+        tree
+    }
+
+    // Duplicates are ignored.
+    package fn insert(self, value: T) -> Tree<T> {
+        match self {
+            .Empty => .Node(.Empty, value, .Empty),
+            .Node(left, key, right) => if value < key {
+                .Node(left.insert(value), key, right)
+            } else if key < value {
+                .Node(left, key, right.insert(value))
+            } else {
+                .Node(left, key, right)
+            }
+        }
+    }
+
+    package fn remove(self, value: T) -> Tree<T> {
+        match self {
+            .Empty => .Empty,
+            .Node(left, key, right) => if value < key {
+                .Node(left.remove(value), key, right)
+            } else if key < value {
+                .Node(left, key, right.remove(value))
+            } else {
+                // Found it. With no right subtree the left one takes its place;
+                // otherwise the node takes its successor's key.
+                match right.minimum() {
+                    .None => left,
+                    .Some(successor) => .Node(left, successor, right.remove(successor)),
+                }
+            }
+        }
+    }
+
+    package fn contains(self, value: T) -> bool {
+        match self {
+            .Empty => false,
+            .Node(left, key, right) => if value < key {
+                left.contains(value)
+            } else if key < value {
+                right.contains(value)
+            } else {
+                true
+            }
+        }
+    }
+
+    // The leftmost key is the smallest; an empty tree has none.
+    package fn minimum(self) -> Option<T> {
+        match self {
+            .Empty => .None,
+            .Node(.Empty, key, _) => .Some(key),
+            .Node(left, _, _) => left.minimum(),
+        }
+    }
+
+    package fn size(self) -> i64 {
+        match self {
+            .Empty => 0,
+            .Node(left, _, right) => left.size() + 1 + right.size(),
+        }
+    }
+
+    package fn height(self) -> i64 {
+        match self {
+            .Empty => 0,
+            .Node(left, _, right) => 1 + math.max(left.height(), right.height()),
+        }
+    }
+
+    // All keys, smallest first.
+    package fn keys(self) -> Vec<T> {
+        iter.collect(in_order(self))
+    }
+}
+
+// In-order traversal: left subtree, key, right subtree. Keys come out sorted,
+// and only as many are visited as the consumer pulls.
+pub gen fn in_order<T>(tree: Tree<T>) -> T {
+    match tree {
+        .Empty => {}
+        .Node(left, key, right) => {
+            for k in in_order(left) {
+                yield k;
+            }
+            yield key;
+            for k in in_order(right) {
+                yield k;
+            }
+        }
+    }
+}
+
+fn main() {
+    let tree = Tree.from_values([50, 30, 70, 20, 40, 60, 80, 10, 35, 75]);
+    println(f"size {tree.size()}, height {tree.height()}, smallest {tree.minimum():?}");
+    println(f"in order: {tree.keys():?}");
+    for probe in [40, 55] {
+        println(f"contains {probe}: {tree.contains(probe)}");
+    }
+    // Trees are values: the original survives an insert and a remove.
+    let grown = tree.insert(55);
+    let pruned = tree.remove(50);
+    println(f"after insert 55 ({grown.size()} keys): {grown.keys():?}");
+    println(f"after remove 50 ({pruned.size()} keys): {pruned.keys():?}");
+    println(f"the original still has {tree.size()} keys");
+    // The same code serves any ordered key type.
+    let words = Tree.from_values(["pear", "apple", "fig", "kiwi"]);
+    println(f"words: {words.keys():?}");
+}

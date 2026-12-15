@@ -1,0 +1,37 @@
+// queue_via_stacks_test.hew — Tests for data-structures/queue_via_stacks.hew
+//
+// Run: hew test tests/queue_via_stacks_test.hew
+
+import "../data-structures/queue_via_stacks.hew";
+
+#[test]
+fn queue_pops_in_insertion_order() {
+    var queue: Queue<i64> = Queue.new();
+    queue.push(1);
+    queue.push(2);
+    queue.push(3);
+    assert(queue.pop() == .Some(1));
+    queue.push(4);
+    assert(queue.pop() == .Some(2));
+    assert(queue.pop() == .Some(3));
+    assert(queue.pop() == .Some(4));
+}
+
+#[test]
+fn queue_pop_on_empty_is_none() {
+    var queue: Queue<string> = Queue.new();
+    assert(queue.pop().is_none());
+    queue.push("only");
+    assert(queue.pop() == .Some("only"));
+    assert(queue.pop().is_none());
+}
+
+#[test]
+fn queue_len_counts_both_stacks() {
+    var queue: Queue<i64> = Queue.new();
+    queue.push(1);
+    queue.push(2);
+    let _ = queue.pop();
+    queue.push(3);
+    assert(queue.len() == 2);
+}

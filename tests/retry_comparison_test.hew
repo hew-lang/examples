@@ -1,0 +1,31 @@
+// retry_comparison_test.hew — Tests for machines/retry_comparison.hew,
+// imported directly: the enum and machine versions must produce the same
+// trace.
+//
+// Run: hew test tests/retry_comparison_test.hew
+import "../machines/retry_comparison.hew";
+
+#[test]
+fn both_versions_agree_on_a_flaky_operation() {
+    let by_enum = run_enum([.Attempt, .Fail, .Attempt, .Fail, .Attempt, .Succeed]);
+    let by_machine = run_machine([.Attempt, .Fail, .Attempt, .Fail, .Attempt, .Succeed]);
+    assert(by_enum == by_machine);
+    assert(by_machine[5] == "Succeeded");
+}
+
+#[test]
+fn retries_back_off_exponentially_then_give_up() {
+    let trace = run_machine([.Attempt, .Fail, .Attempt, .Fail, .Attempt, .Fail]);
+    assert(trace[1] == "Ready (retry in 100ms)");
+    assert(trace[3] == "Ready (retry in 200ms)");
+    assert(trace[5] == "Exhausted (give up after 3 attempts)");
+}
+
+#[test]
+fn only_the_machine_flags_events_it_ignores() {
+    let by_enum = run_enum([.Attempt, .Fail, .Attempt, .Fail, .Attempt, .Fail, .Succeed]);
+    let by_machine = run_machine([.Attempt, .Fail, .Attempt, .Fail, .Attempt, .Fail, .Succeed]);
+    assert(by_enum[0..6] == by_machine[0..6]);
+    assert(by_enum[6] == "Exhausted");
+    assert(by_machine[6] == "Exhausted [ignored]");
+}

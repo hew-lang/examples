@@ -1,0 +1,71 @@
+// grep_test.hew — Tests for argument parsing and matching in
+// applications/grep.hew
+//
+// Run: hew test tests/grep_test.hew
+import "../applications/grep.hew";
+
+fn search_options(args: Vec<string>) -> Option<Options> {
+    match parse_args(args) {
+        .Ok(.Search(opts)) => .Some(opts),
+        _ => .None,
+    }
+}
+
+#[test]
+fn flags_and_positionals_fill_the_options() {
+    let .Some(opts) = search_options(["-i", "-c", "needle", "a.txt", "b.txt"]) else {
+        assert(false, "a pattern and files make a search");
+        return;
+    };
+    assert(opts.query == Query { pattern: "needle", ignore_case: true, invert: false });
+    assert(opts.count_only);
+    assert(opts.files == ["a.txt", "b.txt"]);
+}
+
+#[test]
+fn a_pattern_and_a_file_are_required() {
+    assert(parse_args([]).err() == .Some(UsageError.MissingPattern));
+    assert(parse_args(["needle"]).err() == .Some(UsageError.MissingFiles));
+}
+
+#[test]
+fn an_unknown_flag_is_a_usage_error() {
+    let rejected = match parse_args(["-x", "needle", "a.txt"]) {
+        .Err(.Cli(_)) => true,
+        _ => false,
+    };
+    assert(rejected);
+}
+
+#[test]
+fn help_is_a_request_of_its_own() {
+    let text = match parse_args(["--help"]) {
+        .Ok(.Help(text)) => text,
+        _ => "",
+    };
+    assert(text.contains("--invert-match"));
+}
+
+#[test]
+fn matching_can_ignore_case_and_invert() {
+    let exact = Query { pattern: "Actor", ignore_case: false, invert: false };
+    assert(exact.matches("an Actor here"));
+    assert(!exact.matches("an actor here"));
+    let any_case = Query { ..exact, ignore_case: true };
+    assert(any_case.matches("an ACTOR here"));
+    let inverted = Query { ..exact, invert: true };
+    assert(inverted.matches("no match"));
+    assert(!inverted.matches("an Actor here"));
+}
+
+#[test]
+fn a_final_newline_does_not_add_a_line() {
+    assert(lines_of("a\nb\n") == ["a", "b"]);
+    assert(lines_of("a\n\nb") == ["a", "", "b"]);
+    assert(lines_of("\n") == [""]);
+}
+
+#[test]
+fn an_empty_file_has_no_lines() {
+    assert(lines_of("").is_empty());
+}

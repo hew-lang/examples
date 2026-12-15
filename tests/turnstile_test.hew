@@ -1,0 +1,39 @@
+// turnstile_test.hew — Tests for machines/turnstile.hew, imported directly.
+//
+// Run: hew test tests/turnstile_test.hew
+import "../machines/turnstile.hew";
+
+#[test]
+fn pushing_a_locked_gate_raises_the_alarm() {
+    var gate: Turnstile = .Locked;
+    let report = gate.step(.Push).expect("machine event settles within its transition limit");
+    assert(gate == .Locked);
+    assert(report.outputs == [TurnstileOutput.Alarm { reason: "pushed while locked" }]);
+}
+
+#[test]
+fn a_second_coin_is_refunded() {
+    var gate: Turnstile = .Locked;
+    let _ = gate.step(.Coin { cents: 25 }).expect("machine event settles within its transition limit");
+    assert(gate == .Unlocked);
+    let report = gate.step(.Coin { cents: 10 }).expect("machine event settles within its transition limit");
+    assert(gate == .Unlocked);
+    assert(report.outputs == [TurnstileOutput.Refund { cents: 10 }]);
+}
+
+#[test]
+fn the_gate_relocks_after_a_push() {
+    var gate: Turnstile = .Locked;
+    let _ = gate.step(.Coin { cents: 25 }).expect("machine event settles within its transition limit");
+    let _ = gate.step(.Push).expect("machine event settles within its transition limit");
+    assert(gate.state_name() == "Locked");
+}
+
+#[test]
+fn an_invalid_limit_leaves_the_gate_locked() {
+    var gate: Turnstile = .Locked;
+    assert(gate.step(.Coin { cents: 25 }, limit: 0) == .Err(.InvalidLimit));
+    assert(gate == .Locked);
+    let _ = gate.step(.Coin { cents: 25 }, limit: 1).expect("one transition opens the gate");
+    assert(gate == .Unlocked);
+}

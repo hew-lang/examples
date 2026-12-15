@@ -1,0 +1,287 @@
+// kv-store.hew — A TCP key-value store with transactions
+//
+// A `Store` actor owns the data, so every client sees one consistent map, and
+// one `Session` actor per connection serves clients concurrently. Each
+// session parses its lines into commands and keeps its transaction mode
+// (BEGIN/COMMIT/ABORT) in a machine.
+//
+// Protocol (one command per line; replies start with + or -):
+//   PING              +PONG
+//   SET key value     +OK               (value may contain spaces)
+//   GET key           +value            or -NOT_FOUND
+//   DEL key           +OK               or -NOT_FOUND
+//   KEYS              +key1,key2,...    (sorted)
+//   BEGIN             +OK               start queueing SET and DEL
+//   COMMIT            +OK n writes      apply the queue as one unit
+//   ABORT             +OK n discarded   drop the queue
+//   QUIT              closes the connection
+//
+// Inside a transaction SET and DEL answer +QUEUED, and other clients see none
+// of the writes until COMMIT applies them all in a single store message.
+//
+// Hew features: an actor per connection, `conn.split()` and `.lines()` over
+// a socket, a command enum parsed by a `fails` function with its own error
+// type, a `machine` whose outputs the session carries out, `mailbox(actor)`
+// to start a session without waiting for it.
+//
+// Run: hew run kv-store/kv-store.hew
+//      printf 'PING\nSET foo bar\nGET foo\nDEL foo\nGET foo\nQUIT\n' | nc localhost 7878
+//
+// Output: the client receives +PONG, +OK, +bar, +OK, -NOT_FOUND, one per line.
+//
+// Tests: hew test tests/kv_store_test.hew
+import std.io;
+
+import std.net;
+
+import std.sort;
+
+import std.stream.{Sink, Stream};
+
+const PORT: i64 = 7878;
+
+// ── Requests ──────────────────────────────────────────────────────────
+pub enum Write {
+    Put { key: string; value: string; }
+    Remove { key: string; }
+}
+
+pub enum Command {
+    Ping;
+    Get { key: string; }
+    Keys;
+    Change(Write);
+    Begin;
+    Commit;
+    Abort;
+    Quit;
+}
+
+pub enum ParseError {
+    Empty;
+    Unknown(string);
+    Usage(string);
+}
+
+impl Display for ParseError {
+    fn fmt(self) -> string {
+        match self {
+            .Empty => "empty command",
+            .Unknown(verb) => f"unknown command {verb}",
+            .Usage(form) => f"usage: {form}",
+        }
+    }
+}
+
+impl Error for ParseError {}
+
+// Splits off the first space-separated word: "SET a b c" -> ("SET", "a b c").
+fn first_word(text: string) -> (string, string) {
+    match text.find(" ") {
+        .Some(at) => (text[..at], text[at + 1..].trim()),
+        .None => (text, ""),
+    }
+}
+
+pub fn parse(line: string) -> Command fails ParseError {
+    let (verb, rest) = first_word(line.trim());
+    let (key, value) = first_word(rest);
+    match verb.to_upper() {
+        "" => return error .Empty,
+        "PING" => Command.Ping,
+        "KEYS" => Command.Keys,
+        "BEGIN" => Command.Begin,
+        "COMMIT" => Command.Commit,
+        "ABORT" => Command.Abort,
+        "QUIT" => Command.Quit,
+        "GET" => {
+            if key.is_empty() || !value.is_empty() {
+                return error .Usage("GET key");
+            }
+            Command.Get { key }
+        }
+        "DEL" => {
+            if key.is_empty() || !value.is_empty() {
+                return error .Usage("DEL key");
+            }
+            Command.Change(.Remove { key })
+        }
+        "SET" => {
+            if value.is_empty() {
+                return error .Usage("SET key value");
+            }
+            Command.Change(.Put { key, value })
+        }
+        _ => return error .Unknown(verb),
+    }
+}
+
+// ── Store ─────────────────────────────────────────────────────────────
+// All data lives here. The actor handles one message at a time, so a batch
+// applied by `apply` can never interleave with another client's writes.
+pub actor Store {
+    var data: HashMap<string, string> = HashMap.new();
+
+    receive fn get(key: string) -> Option<string> {
+        data.get(key)
+    }
+
+    receive fn keys() -> Vec<string> {
+        sort.sort(data.keys())
+    }
+
+    // Applies the writes in order; returns how many removals found no key.
+    receive fn apply(writes: Vec<Write>) -> i64 {
+        var missing = 0;
+        for write in writes {
+            match write {
+                .Put { key, value } => data.insert(key, value),
+                .Remove { key } => {
+                    if data.remove(key).is_none() {
+                        missing += 1;
+                    }
+                }
+            }
+        }
+        missing
+    }
+}
+
+// ── Transactions ──────────────────────────────────────────────────────
+// Outside a transaction a write goes straight to the store; inside one it is
+// queued. The machine only decides; the session carries out what it emits.
+// There is no `default`, so every (state, event) pair is spelled out.
+pub machine Transaction {
+    events {
+        Begin;
+        Change { write: Write; }
+        Commit;
+        Abort;
+    }
+    emits {
+        Apply { write: Write; }
+        ApplyAll { writes: Vec<Write>; }
+        Reply { text: string; }
+    }
+
+    state Direct;
+    state Batching { writes: Vec<Write>; }
+
+    on Begin: Direct => Batching {
+        emit Reply { text: "+OK" };
+        Batching { writes: [] }
+    }
+    on Begin: Batching => Batching {
+        emit Reply { text: "-ERR already in a transaction" };
+        state
+    }
+    on Change { write }: Direct => Direct {
+        emit Apply { write };
+        state
+    }
+    on Change { write }: Batching => Batching {
+        var writes = state.writes;
+        writes.push(write);
+        emit Reply { text: "+QUEUED" };
+        Batching { writes }
+    }
+    on Commit: Batching => Direct {
+        emit ApplyAll { writes: state.writes };
+        Direct
+    }
+    on Abort: Batching => Direct {
+        emit Reply { text: f"+OK {state.writes.len()} discarded" };
+        Direct
+    }
+    on Commit: Direct => Direct {
+        emit Reply { text: "-ERR no transaction" };
+        state
+    }
+    on Abort: Direct => Direct {
+        emit Reply { text: "-ERR no transaction" };
+        state
+    }
+}
+
+// ── Sessions ──────────────────────────────────────────────────────────
+// One per connection. It owns both halves of the socket and lives until the
+// client sends QUIT or hangs up.
+actor Session {
+    let store: Store;
+    let lines: Stream<string>;
+    let replies: Sink<bytes>;
+    var transaction: Transaction = .Direct;
+
+    receive fn run() {
+        while let .Some(line) = lines.recv() {
+            let command = parse(line) handle error {
+                send(f"-ERR {error}");
+                continue;
+            };
+            match command {
+                .Ping => send("+PONG"),
+                .Get { key } => match store.get(key) {
+                    .Ok(.Some(value)) => send(f"+{value}"),
+                    .Ok(.None) => send("-NOT_FOUND"),
+                    .Err(_) => send("-ERR store unavailable"),
+                }
+                .Keys => match store.keys() {
+                    .Ok(keys) => send(f"+{keys.join(",")}"),
+                    .Err(_) => send("-ERR store unavailable"),
+                }
+                .Change(write) => step(.Change { write }),
+                .Begin => step(.Begin),
+                .Commit => step(.Commit),
+                .Abort => step(.Abort),
+                .Quit => break,
+            }
+        }
+        replies.finish();
+        stop(self);
+    }
+
+    fn step(event: Transaction.Event) {
+        let report = transaction.step(event).expect("machine event settles within its transition limit");
+        for output in report.outputs {
+            match output {
+                .Reply { text } => send(text),
+                .Apply { write } => match store.apply([write]) {
+                    .Ok(0) => send("+OK"),
+                    .Ok(_) => send("-NOT_FOUND"),
+                    .Err(_) => send("-ERR store unavailable"),
+                }
+                .ApplyAll { writes } => {
+                    let count = writes.len();
+                    match store.apply(writes) {
+                        .Ok(_) => send(f"+OK {count} writes"),
+                        .Err(_) => send("-ERR store unavailable"),
+                    }
+                }
+            }
+        }
+    }
+
+    fn send(text: string) {
+        // A client that has gone away just stops getting replies; the read
+        // loop then sees its end of input.
+        let _ = replies.send(f"{text}\n".to_bytes());
+    }
+}
+
+fn main() -> i32 {
+    let listener = net.listen(f":{PORT}") handle error {
+        let _ = io.write_err(f"cannot listen on port {PORT}: {error}\n");
+        return 1;
+    };
+    let store = spawn Store;
+    println(f"KV store listening on port {PORT}");
+    for conn in listener.incoming() {
+        let (input, output) = conn.split();
+        let session = spawn Session { store, lines: input.lines(), replies: output };
+        // Hand the session its work without waiting, so the next client can connect.
+        if let .Err(error) = mailbox(session).run() {
+            let _ = io.write_err(f"could not start a session: {error}\n");
+        }
+    }
+    0
+}

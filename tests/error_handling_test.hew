@@ -1,0 +1,19 @@
+// error_handling_test.hew — Tests for language/error-handling.hew.
+//
+// Run: hew test tests/error_handling_test.hew
+import "../language/error-handling.hew";
+
+#[test]
+fn port_parsing_reports_each_failure() {
+    assert(parse_port("8080") == .Ok(8080));
+    assert(parse_port("") == .Err(ParseError.Empty));
+    assert(parse_port("eighty") == .Err(ParseError.NotANumber("eighty")));
+    assert(parse_port("0") == .Err(ParseError.OutOfRange { value: 0, min: 1, max: 65535 }));
+}
+
+#[test]
+fn config_errors_wrap_the_lower_level_error() {
+    assert(configured_port(["port=443"]) == .Ok(443));
+    assert(configured_port(["host=x"]) == .Err(ConfigError.Lookup(.Missing("port"))));
+    assert(configured_port(["port=http"]) == .Err(ConfigError.Parse(.NotANumber("http"))));
+}

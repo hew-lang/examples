@@ -1,0 +1,118 @@
+// Decode weather readings, send them to an isolated statistics actor and
+// restart a failed alarm under supervision. Invalid input is counted and skipped.
+// Run: hew run getting-started/four-pillars.hew
+import std.encoding.json;
+
+// ── Wire contracts ───────────────────────────────────────────────────────
+#[wire]
+pub type Reading {
+    station: string @1;
+    celsius: i64 @2;
+}
+
+#[wire]
+pub type Summary {
+    readings: i64 @1;
+    min_celsius: i64 @2;
+    max_celsius: i64 @3;
+    alarms: i64 @4;
+}
+
+pub type Feed {
+    readings: Vec<Reading>;
+    rejected: i64;
+}
+
+// Malformed lines are an ordinary, typed failure: count them and move on.
+pub fn decode_feed(lines: Vec<string>) -> Feed {
+    var readings: Vec<Reading> = [];
+    var rejected = 0;
+    for line in lines {
+        match json.decode<Reading>(line) {
+            .Ok(reading) => readings.push(reading),
+            .Err(_) => {
+                rejected += 1;
+            }
+        }
+    }
+    Feed { readings, rejected }
+}
+
+// ── Actor isolation ──────────────────────────────────────────────────────
+pub actor Stats {
+    var count: i64 = 0;
+    var low: i64 = 0;
+    var high: i64 = 0;
+    var alarms: i64 = 0;
+
+    receive fn record(reading: Reading, too_hot: bool) {
+        if count == 0 || reading.celsius < low {
+            low = reading.celsius;
+        }
+        if count == 0 || reading.celsius > high {
+            high = reading.celsius;
+        }
+        if too_hot {
+            alarms += 1;
+        }
+        count += 1;
+    }
+
+    receive fn summary() -> Summary {
+        Summary { readings: count, min_celsius: low, max_celsius: high, alarms }
+    }
+}
+
+// Raises an alarm for extreme heat. A reading below absolute zero means a
+// broken sensor driver, which this actor treats as a bug and crashes on.
+pub actor Alarm {
+    receive fn check(reading: Reading) -> bool {
+        if reading.celsius < -273 {
+            panic(f"impossible reading from {reading.station}");
+        }
+        reading.celsius >= 35
+    }
+}
+
+// ── Supervision trees ────────────────────────────────────────────────────
+pub supervisor Station {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+
+    child stats: Stats;
+    child alarm: Alarm;
+}
+
+fn main() {
+    let north = ["{\"station\":\"north\",\"celsius\":12}", "{\"station\":\"north\",\"celsius\":14}"];
+    let south = ["{\"station\":\"south\",\"celsius\":31}", "{\"station\":\"south\",\"celsius\":36}", "not json"];
+    let east = ["{\"station\":\"east\",\"celsius\":-300}", "{\"station\":\"east\",\"celsius\":18}"];
+    // Decode all three feeds at once; the results come back in this order.
+    let feeds = await fork [decode_feed(north), decode_feed(south), decode_feed(east)];
+    let station = spawn Station;
+    var rejected = 0;
+    for feed in feeds {
+        rejected += feed.rejected;
+        for reading in feed.readings {
+            match station.alarm.check(reading) {
+                .Ok(too_hot) => {
+                    if too_hot {
+                        println(f"ALARM: {reading.station} at {reading.celsius}C");
+                    }
+                    station.stats.record(reading, too_hot).expect("stats is running");
+                }
+                .Err(error) => {
+                    // The Alarm crashed; Stats is untouched. Wait for the
+                    // supervisor to replace the Alarm before the next check.
+                    println(f"dropped {reading.station} reading: {error}");
+                    restarted(station.alarm);
+                }
+            }
+        }
+    }
+    println(f"rejected {rejected} malformed line(s)");
+    let summary = station.stats.summary().expect("stats is running");
+    println(f"summary: {json.encode(summary)}");
+    stop(station);
+    stopped(station);
+}

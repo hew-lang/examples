@@ -1,0 +1,60 @@
+// priority_queue_test.hew — Tests for data-structures/priority_queue.hew
+//
+// Run: hew test tests/priority_queue_test.hew
+
+import std.sort;
+
+import "../data-structures/priority_queue.hew";
+
+#[test]
+fn heap_pops_in_ascending_order() {
+    var heap = MinHeap.new();
+    for v in [9, 4, 7, 1, 8, 2, 6, 3, 5, 0] {
+        heap.push(v);
+    }
+    assert(heap.len() == 10);
+    assert(heap.peek() == .Some(0));
+    var popped: Vec<i64> = [];
+    while let .Some(v) = heap.pop() {
+        popped.push(v);
+    }
+    assert(popped == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert(heap.is_empty());
+}
+
+#[test]
+fn empty_heap_has_nothing_to_pop() {
+    var heap = MinHeap.new();
+    heap.push("only");
+    assert(heap.pop() == .Some("only"));
+    assert(heap.pop().is_none());
+    assert(heap.peek().is_none());
+}
+
+#[test]
+fn heap_sort_matches_std_sort(values: Vec<i64>) {
+    assert(heap_sort(values) == sort.sort(values));
+}
+
+#[test]
+fn triage_takes_urgent_first_then_arrival_order() {
+    let order = triage_order([("a", 2), ("b", 1), ("c", 2), ("d", 1), ("e", 3)]);
+    assert(order == ["b", "d", "a", "c", "e"]);
+}
+
+#[test]
+fn dijkstra_prefers_cheaper_longer_route() {
+    let map = road_map([("A", "B", 1), ("B", "C", 1), ("A", "C", 5), ("C", "D", 1)]);
+    let route = shortest_route(map, "A", "D").expect("D is reachable");
+    assert(route.km == 3);
+    assert(route.towns == ["A", "B", "C", "D"]);
+}
+
+#[test]
+fn dijkstra_reports_unreachable_and_trivial_routes() {
+    let map = road_map([("A", "B", 4), ("X", "Y", 1)]);
+    assert(shortest_route(map, "A", "Y").is_none());
+    let stay = shortest_route(map, "A", "A").expect("start reaches itself");
+    assert(stay.km == 0);
+    assert(stay.towns == ["A"]);
+}

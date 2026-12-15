@@ -1,0 +1,136 @@
+// pipeline.hew — A chain of actors where replies and failures flow back
+//
+// An event-ingestion pipeline: a Parser turns raw lines into events, an
+// Enricher looks up who each event belongs to, and a Store keeps the result.
+// Each stage is its own actor and holds the next stage's handle in a field
+// typed with that actor's name.
+//
+// A call waits for its handler, so a line travels down the chain and the
+// answer travels back up it as each stage's reply: when `main`'s call
+// returns, the line has been stored or refused. Refusals are typed. Every
+// stage fails with the same `IngestError`, and `From` conversions let `?`
+// pass a downstream refusal through unchanged while turning "that stage is
+// not answering" into `Unavailable`.
+//
+// A stage can only be given a handle that already exists, so the pipeline is
+// built from its last stage backwards.
+//
+// Hew features: actor handles as typed fields, `fails` handlers, `?` across
+// actor calls via `impl From<ActorError<E>>`, `handle`, `let ... else`.
+//
+// Run: hew run actors/pipeline.hew
+//
+// Output: each input line and what became of it, then the stored records.
+//
+// Tests: hew test tests/pipeline_test.hew
+import std.string;
+
+pub enum IngestError {
+    Malformed(string);
+    UnknownUser(i64);
+    Unavailable(string);
+}
+
+impl Display for IngestError {
+    fn fmt(self) -> string {
+        match self {
+            .Malformed(why) => f"malformed line: {why}",
+            .UnknownUser(id) => f"no user with id {id}",
+            .Unavailable(why) => f"a stage is unavailable: {why}",
+        }
+    }
+}
+
+impl Error for IngestError {}
+
+// A stage's own refusal passes through as it is; anything else means the
+// next stage never answered.
+impl From<ActorError<IngestError>> for IngestError {
+    fn from(value: ActorError<IngestError>) -> IngestError {
+        match value {
+            .Failed(why) => why,
+            other => .Unavailable(f"{other}"),
+        }
+    }
+}
+
+// The Store cannot refuse a record, so any failure to reach it is
+// `Unavailable`.
+impl From<ActorError<Never>> for IngestError {
+    fn from(value: ActorError<Never>) -> IngestError {
+        .Unavailable(f"{value}")
+    }
+}
+
+type Event {
+    user_id: i64;
+    action: string;
+}
+
+pub type Record {
+    user: string;
+    action: string;
+}
+
+pub actor Store {
+    var records: Vec<Record> = [];
+
+    // Returns the stored record's number.
+    receive fn save(record: Record) -> i64 {
+        records.push(record);
+        records.len()
+    }
+
+    receive fn records() -> Vec<Record> {
+        records
+    }
+}
+
+pub actor Enricher {
+    let users: HashMap<i64, string>;
+    let next: Store;
+
+    receive fn enrich(event: Event) -> i64 fails IngestError {
+        let .Some(user) = users.get(event.user_id) else {
+            return error .UnknownUser(event.user_id);
+        };
+        next.save(Record { user, action: event.action })?
+    }
+}
+
+pub actor Parser {
+    let next: Enricher;
+
+    // Expects `<user id> <action>`, for example `17 login`.
+    receive fn ingest(line: string) -> i64 fails IngestError {
+        let fields = line.split(" ").filter(|w| !w.is_empty());
+        if fields.len() != 2 {
+            return error .Malformed("expected `<user id> <action>`");
+        }
+        let user_id = fields[0].to_int() handle _ {
+            return error .Malformed(f"user id `{fields[0]}` is not a number");
+        };
+        next.enrich(Event { user_id, action: fields[1] })?
+    }
+}
+
+fn main() {
+    var users: HashMap<i64, string> = HashMap.new();
+    users.insert(17, "ana");
+    users.insert(23, "bo");
+    // Parser -> Enricher -> Store, built back to front.
+    let store = spawn Store;
+    let enricher = spawn Enricher { users, next: store };
+    let parser = spawn Parser { next: enricher };
+    for line in ["17 login", "23 purchase", "x9 login", "99 logout", "17 logout"] {
+        match parser.ingest(line) {
+            .Ok(number) => println(f"{line}: stored as record {number}"),
+            .Err(.Failed(why)) => println(f"{line}: refused, {why}"),
+            .Err(other) => println(f"{line}: the parser is not answering: {other}"),
+        }
+    }
+    println("stored:");
+    for record in store.records().expect("store is running") {
+        println(f"  {record.user} {record.action}");
+    }
+}

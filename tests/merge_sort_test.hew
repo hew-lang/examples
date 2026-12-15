@@ -1,0 +1,44 @@
+// merge_sort_test.hew — Tests for algorithms/merge_sort.hew
+//
+// Run: hew test tests/merge_sort_test.hew
+
+import std.sort;
+
+import "../algorithms/merge_sort.hew";
+
+#[test]
+fn merge_sort_orders_integers() {
+    assert(merge_sort([5, 1, 4, 2, 3]) == [1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn merge_sort_by_honours_the_ordering() {
+    assert(merge_sort_by([5, 1, 4, 2, 3], |a: i64, b: i64| a > b) == [5, 4, 3, 2, 1]);
+}
+
+#[test]
+fn merge_sort_is_stable() {
+    // Equal keys (by length) keep their input order.
+    let words = ["bb", "a", "cc", "d"];
+    let sorted = merge_sort_by(words, |a: string, b: string| a.len() < b.len());
+    assert(sorted == ["a", "d", "bb", "cc"]);
+}
+
+#[test]
+fn merge_sort_handles_empty_and_single() {
+    let empty: Vec<i64> = [];
+    assert(merge_sort(empty).is_empty());
+    assert(merge_sort([7]) == [7]);
+}
+
+#[test]
+fn merge_sort_leaves_its_input_alone() {
+    let input = [3, 1, 2];
+    let _ = merge_sort(input);
+    assert(input == [3, 1, 2]);
+}
+
+#[test]
+fn merge_sort_matches_std_sort(values: Vec<i64>) {
+    assert(merge_sort(values) == sort.sort(values));
+}

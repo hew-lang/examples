@@ -1,0 +1,120 @@
+// service-stack.hew — rest_for_one: restart a service and what depends on it
+//
+// `rest_for_one` treats every child as depending on all the children
+// declared before it: a crashed child is restarted together with every
+// child declared AFTER it, so nothing keeps running on top of a sibling
+// that just lost its state. Here only the API really uses an earlier
+// sibling (the database), but a cache crash still restarts db and api
+// because they come after it:
+//
+//   declaration order: cache, db, api
+//   db crashes:    db and api restart; cache keeps its entries
+//   cache crashes: all three restart
+//
+// The replacements start in declaration order, which is what the
+// `#[on(start)]` lines show.
+//
+// The API takes the database as an ordinary `Database` argument. A child
+// reached through the supervisor is a stable role, so `main` reads each
+// child once and the same values keep working after the actors behind them
+// have been replaced.
+//
+// Hew features: `strategy: rest_for_one`, `#[on(start)]`, stable roles
+// passed as ordinary actor values, `restarted`.
+//
+// Run: hew run supervision/service-stack.hew
+//
+// Output: the start lines and the traffic after each crash, showing which
+// counts start over. The runtime also logs each crash on stderr.
+//
+// Tests: hew test tests/service_stack_test.hew
+
+pub actor Cache {
+    var entries: i64 = 0;
+
+    #[on(start)]
+    fn started() {
+        println("    cache: started");
+    }
+
+    receive fn warm() -> i64 {
+        entries += 10;
+        entries
+    }
+
+    receive fn corrupt() {
+        panic("cache corrupted");
+    }
+}
+
+pub actor Database {
+    var queries: i64 = 0;
+
+    #[on(start)]
+    fn connect() {
+        println("    db: connected");
+    }
+
+    receive fn query() -> i64 {
+        queries += 1;
+        queries
+    }
+
+    receive fn drop_connection() {
+        panic("db connection lost");
+    }
+}
+
+pub actor Api {
+    var requests: i64 = 0;
+
+    #[on(start)]
+    fn listen() {
+        println("    api: listening");
+    }
+
+    // Serves one request; the reply notes which database query answered it,
+    // or why the database could not.
+    receive fn request(db: Database) -> string {
+        requests += 1;
+        match db.query() {
+            .Ok(query) => f"request {requests} -> query {query}",
+            .Err(error) => f"request {requests} failed: {error}",
+        }
+    }
+}
+
+pub supervisor ServiceStack {
+    strategy: rest_for_one;
+    intensity: 5 within 60s;
+
+    child cache: Cache;
+    child db: Database;
+    child api: Api;
+}
+
+fn traffic(cache: Cache, db: Database, api: Api) {
+    let entries = cache.warm().expect("cache is running");
+    let reply = api.request(db).expect("api is running");
+    println(f"  cache has {entries} entries; api: {reply}");
+}
+
+fn main() {
+    println("start:");
+    let stack = spawn ServiceStack;
+    let cache = stack.cache;
+    let db = stack.db;
+    let api = stack.api;
+    traffic(cache, db, api);
+    traffic(cache, db, api);
+    println("db crashes:");
+    let _ = db.drop_connection();
+    restarted(db);
+    traffic(cache, db, api);
+    println("cache crashes:");
+    let _ = cache.corrupt();
+    restarted(cache);
+    traffic(cache, db, api);
+    stop(stack);
+    stopped(stack);
+}

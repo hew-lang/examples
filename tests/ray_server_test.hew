@@ -1,0 +1,31 @@
+// ray_server_test.hew — Tests for the request parser in
+// ray-tracer/ray-server.hew
+//
+// Run: hew test tests/ray_server_test.hew
+import "../ray-tracer/ray-server.hew";
+
+#[test]
+fn commands_ignore_case_and_extra_spaces() {
+    assert(parse("ping") == .Ok(Request.Ping));
+    assert(parse("  QUIT ") == .Ok(Request.Quit));
+    assert(parse("render  40 30   2") == .Ok(Request.Render { width: 40, height: 30, samples: 2 }));
+}
+
+#[test]
+fn a_blank_line_or_unknown_verb_is_rejected() {
+    assert(parse("   ").err() == .Some(RequestError.Empty));
+    assert(parse("DRAW 1 2 3").err() == .Some(RequestError.Unknown("DRAW")));
+}
+
+#[test]
+fn render_needs_exactly_three_numbers() {
+    assert(parse("RENDER 40 30").err() == .Some(RequestError.Usage));
+    assert(parse("RENDER 40 thirty 2").err() == .Some(RequestError.NotANumber("thirty")));
+}
+
+#[test]
+fn sizes_and_samples_are_bounded() {
+    assert(parse("RENDER 1 30 2").err() == .Some(RequestError.OutOfRange { name: "width", min: 2, max: 1920 }));
+    assert(parse("RENDER 40 2000 2").err() == .Some(RequestError.OutOfRange { name: "height", min: 2, max: 1080 }));
+    assert(parse("RENDER 40 30 0").err() == .Some(RequestError.OutOfRange { name: "samples", min: 1, max: 500 }));
+}

@@ -1,0 +1,26 @@
+// pi_test.hew — Tests for algorithms/pi.hew
+//
+// Run: hew test tests/pi_test.hew
+
+import std.math;
+
+import "../algorithms/pi.hew";
+
+#[test]
+fn leibniz_error_shrinks_with_terms() {
+    assert(math.abs(leibniz(1000) - math.pi()) < 0.0011);
+    assert(math.abs(leibniz(100000) - math.pi()) < 0.000011);
+}
+
+#[test]
+fn bbp_reaches_full_precision_in_twelve_terms() {
+    assert(math.abs(bbp(12) - math.pi()) < 1.0e-12);
+}
+
+#[test]
+fn decimals_pads_the_fraction() {
+    assert(decimals(3.14159265, 4) == "3.1416");
+    assert(decimals(2.5, 3) == "2.500");
+    assert(decimals(0.05, 2) == "0.05");
+    assert(decimals(1.001, 3) == "1.001");
+}

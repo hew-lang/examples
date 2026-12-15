@@ -1,0 +1,55 @@
+// channels.hew — A bounded pipe between two concurrent tasks
+//
+// `stream.pipe<T>(n)` makes a typed channel with room for `n` items and
+// returns its two halves: a `Sink<T>` to write and a `Stream<T>` to read.
+// A send waits while the pipe is full, so the producer can never get more
+// than `n` items ahead of the consumer. Closing the sink is end-of-input:
+// the reader's `for` loop finishes after the last item.
+//
+// Each half is owned by exactly one task. Passing a half to a `consume`
+// parameter moves it into that task; the scope waits for both tasks.
+//
+// Hew features: `stream.pipe`, `Sink.send`/`close`, `for` over a `Stream`,
+// `consume` parameters, `scope` with `fork`/`await`.
+//
+// Run: hew run actors/channels.hew
+//
+// Output: each square as the consumer receives it, then the totals.
+import std.stream;
+
+// Sends the squares of 1..=count, then closes the pipe.
+fn produce(consume sink: stream.Sink<i64>, count: i64) -> i64 {
+    var sent = 0;
+    for n in 1..=count {
+        // A send fails only if the reader has gone away.
+        if sink.send(n * n).is_err() {
+            break;
+        }
+        sent += 1;
+    }
+    sink.close();
+    sent
+}
+
+// Reads until end-of-input; draining the stream also releases it.
+fn consume_all(consume input: stream.Stream<i64>) -> (i64, i64) {
+    var received = 0;
+    var total = 0;
+    for value in input {
+        received += 1;
+        total += value;
+        println(f"  received {value}, running total {total}");
+    }
+    (received, total)
+}
+
+fn main() {
+    // Capacity 2: the producer may run at most two items ahead.
+    let (sink, input) = stream.pipe<i64>(2).expect("create pipe");
+    let (sent, (received, total)) = scope {
+        let producer = fork produce(sink, 6);
+        let consumer = fork consume_all(input);
+        ((await producer), (await consumer))
+    };
+    println(f"sent {sent}, received {received}, sum of squares {total}");
+}

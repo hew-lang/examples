@@ -1,0 +1,55 @@
+// csv_reader_test.hew — Tests for machines/csv_reader.hew, imported
+// directly.
+//
+// Run: hew test tests/csv_reader_test.hew
+import "../machines/csv_reader.hew";
+
+fn rows(input: string) -> Vec<Vec<string>> {
+    read_csv(input).expect("test input is well formed")
+}
+
+#[test]
+fn plain_fields_split_on_commas_and_newlines() {
+    let expected: Vec<Vec<string>> = [["a", "b"], ["c", "d"]];
+    assert(rows("a,b\nc,d\n") == expected);
+    assert(rows("a,b\nc,d") == expected);
+}
+
+#[test]
+fn quoted_fields_keep_commas_quotes_and_newlines() {
+    let expected: Vec<Vec<string>> = [["x, y", "say \"hi\"", "one\ntwo"]];
+    assert(rows("\"x, y\",\"say \"\"hi\"\"\",\"one\ntwo\"\n") == expected);
+}
+
+#[test]
+fn crlf_line_endings_match_lf() {
+    assert(rows("a,\"b\"\r\nc,d\r\n") == rows("a,\"b\"\nc,d\n"));
+}
+
+#[test]
+fn empty_fields_are_kept() {
+    let expected: Vec<Vec<string>> = [["", "", ""]];
+    assert(rows(",,\n") == expected);
+}
+
+#[test]
+fn empty_input_has_no_rows() {
+    assert(rows("").is_empty());
+}
+
+#[test]
+fn errors_report_problem_and_position() {
+    let stray = read_csv("ok\nab\"c\n");
+    assert(stray == .Err(CsvError { problem: .QuoteInBareField, line: 2, column: 3 }));
+    let unterminated = read_csv("\"open");
+    assert(unterminated == .Err(CsvError { problem: .UnterminatedQuote, line: 1, column: 6 }));
+    let trailing = read_csv("\"a\"b\n");
+    assert(trailing == .Err(CsvError { problem: .TextAfterClosingQuote, line: 1, column: 4 }));
+}
+
+#[test]
+fn columns_count_characters_not_bytes() {
+    assert(rows("café,crème\n") == [["café", "crème"]]);
+    let stray = read_csv("café,b\"\n");
+    assert(stray == .Err(CsvError { problem: .QuoteInBareField, line: 1, column: 7 }));
+}

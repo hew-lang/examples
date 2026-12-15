@@ -1,0 +1,71 @@
+// queue_via_stacks.hew — A FIFO queue built from two LIFO stacks
+//
+// The classic interview structure: push onto an inbox stack; pop from an
+// outbox stack, refilling it from the inbox (which reverses the order) only
+// when it runs dry. Each element moves at most twice, so both operations are
+// amortized O(1).
+//
+// Hew features: a generic record `Queue<T>` with an `impl<T>` block,
+//   `var self` methods that mutate the receiver, and `Option<T>` for "the
+//   queue is empty" in place of a sentinel value.
+// Run: hew run data-structures/queue_via_stacks.hew
+// Tests: hew test tests/queue_via_stacks_test.hew
+
+pub type Queue<T> {
+    inbox: Vec<T>;
+    outbox: Vec<T>;
+}
+
+impl<T> Queue<T> {
+    package fn new() -> Queue<T> {
+        Queue { inbox: [], outbox: [] }
+    }
+
+    package fn push(var self, item: T) {
+        self.inbox.push(item);
+    }
+
+    package fn pop(var self) -> Option<T> {
+        self.refill();
+        match self.outbox.is_empty() {
+            true => .None,
+            false => .Some(self.outbox.pop()),
+        }
+    }
+
+    package fn len(self) -> i64 {
+        self.inbox.len() + self.outbox.len()
+    }
+
+    // Reverse the inbox into an empty outbox: the oldest item ends on top.
+    fn refill(var self) {
+        if self.outbox.is_empty() {
+            while !self.inbox.is_empty() {
+                self.outbox.push(self.inbox.pop());
+            }
+        }
+    }
+}
+
+fn main() {
+    var queue: Queue<i64> = Queue.new();
+    for n in 1..=3 {
+        queue.push(n);
+    }
+    println(f"enqueued 1, 2, 3 (len {queue.len()})");
+    if let .Some(n) = queue.pop() {
+        println(f"dequeued {n}");
+    }
+    // Pushing now lands in the inbox; 2 and 3 are still waiting in the outbox.
+    queue.push(4);
+    println(f"enqueued 4 (len {queue.len()})");
+    while let .Some(n) = queue.pop() {
+        println(f"dequeued {n}");
+    }
+    println(f"an empty queue pops {queue.pop():?}");
+    // The same structure holds any element type.
+    var words: Queue<string> = Queue.new();
+    words.push("first");
+    words.push("second");
+    println(f"strings come out in order: {words.pop():?} then {words.pop():?}");
+}

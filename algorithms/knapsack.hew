@@ -1,0 +1,184 @@
+// knapsack.hew — Choosing under a limit: 0/1 knapsack and coin change
+//
+// Two classic dynamic-programming problems about picking things to fit a
+// budget, each solved with a table and then read back out to show the choice:
+//   - 0/1 knapsack: pack the most valuable set of items whose total weight
+//     fits a bag. Each item is packed at most once.
+//   - Coin change: make an amount from the fewest coins, using each
+//     denomination as often as needed, or report that it cannot be made.
+//
+// The two recurrences differ in where they look. The knapsack cell for item
+// `i` reads only the row for the items after it, so no item is counted twice.
+// The coin change cell for an amount reads smaller amounts of the same table,
+// which may already contain the same coin, so coins are reused.
+//
+// Each problem also has an obvious greedy answer, printed beside the table's
+// so the gap shows. Packing by value per kilogram fills the day pack with
+// water, lunch and the jacket for a value of 19; the table finds 20. Paying
+// 8 from coins 1, 4 and 6 largest first takes 6 + 1 + 1; the table finds
+// 4 + 4.
+//
+// Hew features: records, 2-D and 1-D tables built with repeat literals,
+//   `Option` in a table for "not reachable", `let ... else` with `continue`,
+//   `match` on an `Option` to compare against the best so far, and
+//   `sort.sort_by` with a closure.
+// Run: hew run algorithms/knapsack.hew
+// Output: the best packing for a 5 kg day pack and the greedy one, then the
+//   fewest coins for three amounts in three coin systems, one of which cannot
+//   make its amount, each followed by the largest-first answer.
+// Tests: hew test tests/knapsack_test.hew
+
+import std.math;
+
+import std.sort;
+
+// --- 0/1 knapsack ---
+
+pub type Item {
+    name: string;
+    weight: i64;
+    value: i64;
+}
+
+pub type Packing {
+    items: Vec<string>;
+    weight: i64;
+    value: i64;
+}
+
+// `best[i][room]` is the most value the items from `i` onwards can add
+// without weighing more than `room`. An item is either left out, or packed
+// and its weight taken from the room left for the rest.
+pub fn pack(items: Vec<Item>, capacity: i64) -> Packing {
+    if capacity < 0 {
+        return Packing { items: [], weight: 0, value: 0 };
+    }
+    let n = items.len();
+    var best = [[0; capacity + 1]; n + 1];
+    for i in (0..n).rev() {
+        let item = items[i];
+        for room in 0..=capacity {
+            let without = best[i + 1][room];
+            best[i][room] = match 0 <= item.weight && item.weight <= room {
+                true => math.max(without, item.value + best[i + 1][room - item.weight]),
+                false => without,
+            };
+        }
+    }
+    // A cell that differs from the one below it means the item was packed.
+    var packing = Packing { items: [], weight: 0, value: 0 };
+    var room = capacity;
+    for i in 0..n {
+        if best[i][room] != best[i + 1][room] {
+            let item = items[i];
+            packing.items.push(item.name);
+            packing.weight += item.weight;
+            packing.value += item.value;
+            room -= item.weight;
+        }
+    }
+    packing
+}
+
+// The obvious alternative: pack the best value per kilogram first while it
+// fits. Fast, and not always optimal.
+pub fn pack_greedily(items: Vec<Item>, capacity: i64) -> Packing {
+    let densest_first = sort.sort_by(items, |a, b| a.value * b.weight > b.value * a.weight);
+    var packing = Packing { items: [], weight: 0, value: 0 };
+    for item in densest_first {
+        if 0 <= item.weight && packing.weight + item.weight <= capacity {
+            packing.items.push(item.name);
+            packing.weight += item.weight;
+            packing.value += item.value;
+        }
+    }
+    packing
+}
+
+// --- Coin change ---
+
+// `fewest[total]` is the fewest coins that sum to `total`, and `last[total]`
+// the coin added to reach it; following `last` back to zero lists the coins.
+// The answer is largest coin first, or `None` when no combination works.
+pub fn make_change(coins: Vec<i64>, amount: i64) -> Option<Vec<i64>> {
+    if amount < 0 {
+        return .None;
+    }
+    let unreachable: Option<i64> = .None;
+    var fewest = [unreachable; amount + 1];
+    var last = [0; amount + 1];
+    fewest[0] = .Some(0);
+    for total in 1..=amount {
+        for coin in coins {
+            if coin <= 0 || coin > total {
+                continue;
+            }
+            let .Some(rest) = fewest[total - coin] else {
+                continue;
+            };
+            let better = match fewest[total] {
+                .Some(count) => rest + 1 < count,
+                .None => true,
+            };
+            if better {
+                fewest[total] = .Some(rest + 1);
+                last[total] = coin;
+            }
+        }
+    }
+    if fewest[amount].is_none() {
+        return .None;
+    }
+    var change: Vec<i64> = [];
+    var left = amount;
+    while left > 0 {
+        change.push(last[left]);
+        left -= last[left];
+    }
+    .Some(sort.sort_by(change, |a, b| a > b))
+}
+
+// Largest coin first while it fits: right for 1, 5, 10, 25 but not for
+// every coin system.
+pub fn change_greedily(coins: Vec<i64>, amount: i64) -> Option<Vec<i64>> {
+    var change: Vec<i64> = [];
+    var left = amount;
+    for coin in sort.sort_by(coins, |a, b| a > b) {
+        while 0 < coin && coin <= left {
+            change.push(coin);
+            left -= coin;
+        }
+    }
+    match left == 0 {
+        true => .Some(change),
+        false => .None,
+    }
+}
+
+fn describe(change: Option<Vec<i64>>) -> string {
+    match change {
+        .Some(coins) => f"{coins.len()} coin{if coins.len() == 1 { "" } else { "s" }} {coins:?}",
+        .None => "cannot be made",
+    }
+}
+
+fn main() {
+    let gear = [
+        // what might go in a day pack, weight in kg
+        Item { name: "water", weight: 2, value: 9 },
+        Item { name: "jacket", weight: 2, value: 6 },
+        Item { name: "camera", weight: 3, value: 11 },
+        Item { name: "lunch", weight: 1, value: 4 },
+        Item { name: "book", weight: 1, value: 2 },
+    ];
+    let bag = pack(gear, 5);
+    let by_density = pack_greedily(gear, 5);
+    println(f"Day pack, 5 kg: {bag.items.join(", ")} ({bag.weight} kg, value {bag.value})");
+    println(f"  greedy by value per kg: {by_density.items.join(", ")} (value {by_density.value})");
+    println("");
+    println("Fewest coins");
+    for (coins, amount) in [([1, 5, 10, 25], 68), ([1, 4, 6], 8), ([5, 10], 3)] {
+        println(f"  {amount} from {coins:?}: {describe(make_change(coins, amount))}");
+        println(f"    largest first: {describe(change_greedily(coins, amount))}");
+    }
+}

@@ -1,0 +1,46 @@
+// game_of_life_test.hew — Tests for algorithms/game_of_life.hew
+//
+// Run: hew test tests/game_of_life_test.hew
+
+import "../algorithms/game_of_life.hew";
+
+// A grid with exactly the given (row, col) cells alive.
+fn grid_of(cells: Vec<(i64, i64)>) -> Grid {
+    var grid = Grid.empty();
+    for (row, col) in cells {
+        grid.set_alive(row, col);
+    }
+    grid
+}
+
+#[test]
+fn a_blinker_flips_and_flips_back() {
+    let blinker = grid_of([(5, 4), (5, 5), (5, 6)]);
+    assert(blinker.next() == grid_of([(4, 5), (5, 5), (6, 5)]));
+    assert(blinker.next().next() == blinker);
+}
+
+#[test]
+fn a_block_stays_still() {
+    let block = grid_of([(3, 3), (3, 4), (4, 3), (4, 4)]);
+    assert(block.next() == block);
+}
+
+#[test]
+fn a_lone_cell_dies() {
+    assert(grid_of([(7, 7)]).next() == Grid.empty());
+}
+
+// A glider moves one cell down and one right every four generations, so
+// after 4 * HEIGHT it has crossed the bottom edge and is back on its
+// starting rows, HEIGHT columns further right.
+#[test]
+fn a_glider_crosses_the_wrapped_edge() {
+    let glider = [(0, 1), (1, 2), (2, 0), (2, 1), (2, 2)];
+    var grid = grid_of(glider);
+    for _ in 0 .. 4 * HEIGHT {
+        grid = grid.next();
+        assert(grid.population() == 5);
+    }
+    assert(grid == grid_of(glider.map(|cell| (cell.0, cell.1 + HEIGHT))));
+}

@@ -1,0 +1,495 @@
+// calc_repl.hew — A calculator REPL with variables and functions
+//
+// The classic three-stage interpreter, each stage with its own error type:
+//
+//   lex    a `gen fn` yields tokens lazily and fails with `LexError`
+//   parse  recursive descent builds an `indirect enum Expr` syntax tree and
+//          fails with `ParseError`
+//   eval   a `match` over the tree fails with `EvalError`
+//
+// `CalcError` has one variant per stage, so `?` lifts each stage's error into
+// it without any conversion code. Lexer and parser errors carry the column,
+// which the REPL uses to point at the problem. Variables live in a
+// `HashMap<string, f64>` that each line reads and an assignment updates.
+//
+// Grammar (`^` binds tighter than unary minus and is right-associative):
+//   line  = IDENT '=' expr | expr
+//   expr  = term (('+' | '-') term)*
+//   term  = unary (('*' | '/' | '%') unary)*
+//   unary = '-' unary | power
+//   power = atom ('^' unary)?
+//   atom  = NUMBER | IDENT | IDENT '(' expr (',' expr)* ')' | '(' expr ')'
+//
+// Hew features:
+//   - a failing `gen fn` lexer that yields tokens lazily
+//   - an `indirect enum` syntax tree built by `var self` parser methods
+//   - sole-payload enum variants as `?` conversions, and a method on the
+//     error enum (`CalcError.column`) to place the caret
+//   - `while let ... && ...` for the lexer's cursor loops
+//   - string patterns in `match` for the function table
+// Run:
+//   hew run applications/calc_repl.hew          a scripted session
+//   hew run applications/calc_repl.hew -- -i    interactive; Ctrl-D quits
+// Output: each scripted line and its value; errors print a caret under the
+//         column they point at
+// Tests:  hew test tests/calc_repl_test.hew
+import std.io;
+
+import std.math;
+
+import std.os;
+
+import std.string;
+
+// ── Tokens ──────────────────────────────────────────────────────────────
+pub enum Tok {
+    Num(f64);
+    Ident(string);
+    Op(char);
+    LParen;
+    RParen;
+    Comma;
+    Assign;
+    End;
+}
+
+impl Display for Tok {
+    fn fmt(self) -> string {
+        match self {
+            .Num(n) => f"number {n}",
+            .Ident(name) => f"`{name}`",
+            .Op(c) => f"`{c}`",
+            .LParen => "`(`",
+            .RParen => "`)`",
+            .Comma => "`,`",
+            .Assign => "`=`",
+            .End => "end of input",
+        }
+    }
+}
+
+// A token and the column where it starts.
+pub type Token {
+    tok: Tok;
+    at: i64;
+}
+
+// ── Errors, one enum per stage ──────────────────────────────────────────
+pub enum LexError {
+    UnexpectedChar { ch: char; at: i64; }
+    BadNumber { text: string; at: i64; }
+}
+
+impl Display for LexError {
+    fn fmt(self) -> string {
+        match self {
+            .UnexpectedChar { ch, .. } => f"unexpected character `{ch}`",
+            .BadNumber { text, .. } => f"`{text}` is not a number",
+        }
+    }
+}
+
+impl Error for LexError {}
+
+pub enum ParseError {
+    Expected { what: string; found: Tok; at: i64; }
+}
+
+impl Display for ParseError {
+    fn fmt(self) -> string {
+        match self {
+            .Expected { what, found, .. } => f"expected {what}, found {found}",
+        }
+    }
+}
+
+impl Error for ParseError {}
+
+pub enum EvalError {
+    UnknownVariable(string);
+    UnknownFunction(string);
+    WrongArity { name: string; expected: i64; got: i64; }
+    DivisionByZero;
+}
+
+impl Display for EvalError {
+    fn fmt(self) -> string {
+        match self {
+            .UnknownVariable(name) => f"unknown variable `{name}`",
+            .UnknownFunction(name) => f"unknown function `{name}`",
+            .WrongArity { name, expected, got } => f"`{name}` takes {expected} argument(s), got {got}",
+            .DivisionByZero => "division by zero",
+        }
+    }
+}
+
+impl Error for EvalError {}
+
+pub enum CalcError {
+    Lex(LexError);
+    Parse(ParseError);
+    Eval(EvalError);
+}
+
+impl Display for CalcError {
+    fn fmt(self) -> string {
+        match self {
+            .Lex(e) => f"{e}",
+            .Parse(e) => f"{e}",
+            .Eval(e) => f"{e}",
+        }
+    }
+}
+
+impl Error for CalcError {}
+
+impl CalcError {
+    // The column the error points at, when the error has one.
+    fn column(self) -> Option<i64> {
+        match self {
+            .Lex(.UnexpectedChar { at, .. }) | .Lex(.BadNumber { at, .. }) => .Some(at),
+            .Parse(.Expected { at, .. }) => .Some(at),
+            .Eval(_) => .None,
+        }
+    }
+}
+
+// ── Lexer ───────────────────────────────────────────────────────────────
+// The position just past the run of characters from `start` that `keep` accepts.
+fn run_end(src: string, start: i64, keep: fn(char) -> bool) -> i64 {
+    var end = start;
+    while let .Some(c) = src.get(end) && keep(c) {
+        end += 1;
+    }
+    end
+}
+
+// Yields tokens one at a time, ending with `End`. A failing generator yields
+// `Result` items and stops after the first error.
+gen fn lex(src: string) -> Token fails LexError {
+    var i = 0;
+    while let .Some(c) = src.get(i) {
+        let start = i;
+        i += 1;
+        if c.is_whitespace() {
+            continue;
+        }
+        let tok: Tok = match c {
+            _ if c.is_digit() || c == '.' => {
+                i = run_end(src, i, |d| d.is_digit() || d == '.');
+                let text = src[start..i];
+                let value = text.to_float() handle _ {
+                    return error .BadNumber { text, at: start };
+                };
+                .Num(value)
+            }
+            _ if c.is_letter() || c == '_' => {
+                i = run_end(src, i, |d| d.is_alphanumeric() || d == '_');
+                .Ident(src[start..i])
+            }
+            '+' | '-' | '*' | '/' | '%' | '^' => .Op(c),
+            '(' => .LParen,
+            ')' => .RParen,
+            ',' => .Comma,
+            '=' => .Assign,
+            _ => return error .UnexpectedChar { ch: c, at: start },
+        };
+        yield Token { tok, at: start };
+    }
+    yield Token { tok: .End, at: src.len() };
+}
+
+pub fn tokenize(src: string) -> Vec<Token> fails LexError {
+    var tokens: Vec<Token> = [];
+    for item in lex(src) {
+        tokens.push(item?);
+    }
+    tokens
+}
+
+// ── Syntax tree and parser ──────────────────────────────────────────────
+indirect enum Expr {
+    Num(f64);
+    Var(string);
+    Neg(Expr);
+    Binary { op: char; lhs: Expr; rhs: Expr; }
+    Call { name: string; args: Vec<Expr>; }
+}
+
+enum Stmt {
+    Assign { name: string; value: Expr; }
+    Print(Expr);
+}
+
+// The token list always ends with `End`, so `peek` never runs off the end.
+type Parser {
+    tokens: Vec<Token>;
+    pos: i64;
+}
+
+impl Parser {
+    fn peek(self) -> Tok {
+        self.tokens[self.pos].tok
+    }
+
+    // The token after the next one; `End` repeats past the end.
+    fn peek_second(self) -> Tok {
+        match self.tokens.get(self.pos + 1) {
+            .Some(token) => token.tok,
+            .None => .End,
+        }
+    }
+
+    fn advance(var self) {
+        if self.pos + 1 < self.tokens.len() {
+            self.pos += 1;
+        }
+    }
+
+    fn fail(self, what: string) -> ParseError {
+        let token = self.tokens[self.pos];
+        .Expected { what, found: token.tok, at: token.at }
+    }
+
+    fn expect(var self, want: Tok, what: string) fails ParseError {
+        if self.peek() != want {
+            return error self.fail(what);
+        }
+        self.advance();
+    }
+
+    // Consume the next token if it is one of the operators in `ops`.
+    fn eat_op(var self, ops: Vec<char>) -> Option<char> {
+        match self.peek() {
+            .Op(c) if ops.contains(c) => {
+                self.advance();
+                .Some(c)
+            }
+            _ => .None,
+        }
+    }
+
+    // A whole line: one statement, then the end of input.
+    fn line(var self) -> Stmt fails ParseError {
+        let stmt = self.statement()?;
+        self.expect(.End, "an operator or end of input")?;
+        stmt
+    }
+
+    fn statement(var self) -> Stmt fails ParseError {
+        if let .Ident(name) = self.peek() && self.peek_second() == .Assign {
+            self.advance();
+            self.advance();
+            return Stmt.Assign { name, value: self.expr()? };
+        }
+        Stmt.Print(self.expr()?)
+    }
+
+    fn expr(var self) -> Expr fails ParseError {
+        var lhs = self.term()?;
+        while let .Some(op) = self.eat_op(['+', '-']) {
+            lhs = .Binary { op, lhs, rhs: self.term()? };
+        }
+        lhs
+    }
+
+    fn term(var self) -> Expr fails ParseError {
+        var lhs = self.unary()?;
+        while let .Some(op) = self.eat_op(['*', '/', '%']) {
+            lhs = .Binary { op, lhs, rhs: self.unary()? };
+        }
+        lhs
+    }
+
+    fn unary(var self) -> Expr fails ParseError {
+        if self.eat_op(['-']).is_some() {
+            return Expr.Neg(self.unary()?);
+        }
+        self.power()?
+    }
+
+    fn power(var self) -> Expr fails ParseError {
+        let base = self.atom()?;
+        if let .Some(op) = self.eat_op(['^']) {
+            // Recursing (instead of looping) makes `2 ^ 3 ^ 2` group to the right.
+            return Expr.Binary { op, lhs: base, rhs: self.unary()? };
+        }
+        base
+    }
+
+    fn atom(var self) -> Expr fails ParseError {
+        match self.peek() {
+            .Num(n) => {
+                self.advance();
+                Expr.Num(n)
+            }
+            .Ident(name) => {
+                self.advance();
+                if self.peek() != .LParen {
+                    return Expr.Var(name);
+                }
+                self.advance();
+                var args: Vec<Expr> = [self.expr()?];
+                while self.peek() == .Comma {
+                    self.advance();
+                    args.push(self.expr()?);
+                }
+                self.expect(.RParen, "`,` or `)`")?;
+                Expr.Call { name, args }
+            }
+            .LParen => {
+                self.advance();
+                let inner = self.expr()?;
+                self.expect(.RParen, "`)`")?;
+                inner
+            }
+            _ => return error self.fail("a number, name or `(`"),
+        }
+    }
+}
+
+// ── Evaluation ──────────────────────────────────────────────────────────
+fn call(name: string, args: Vec<f64>) -> f64 fails EvalError {
+    let arity = match name {
+        "sqrt" | "abs" | "floor" => 1,
+        "min" | "max" => 2,
+        _ => return error .UnknownFunction(name),
+    };
+    if args.len() != arity {
+        return error .WrongArity { name, expected: arity, got: args.len() };
+    }
+    match name {
+        "sqrt" => math.sqrt(args[0]),
+        "abs" => math.abs(args[0]),
+        "floor" => math.floor(args[0]),
+        "min" => math.min(args[0], args[1]),
+        "max" => math.max(args[0], args[1]),
+        _ => return error .UnknownFunction(name),
+    }
+}
+
+fn apply(op: char, a: f64, b: f64) -> f64 fails EvalError {
+    match op {
+        '+' => a + b,
+        '-' => a - b,
+        '*' => a * b,
+        '^' => math.pow(a, b),
+        '/' | '%' if b == 0.0 => return error .DivisionByZero,
+        '/' => a / b,
+        _ => a % b,
+    }
+}
+
+fn eval(e: Expr, vars: HashMap<string, f64>) -> f64 fails EvalError {
+    match e {
+        .Num(n) => n,
+        .Var(name) => {
+            let .Some(value) = vars.get(name) else {
+                return error .UnknownVariable(name);
+            };
+            value
+        }
+        .Neg(inner) => -eval(inner, vars)?,
+        .Binary { op, lhs, rhs } => apply(op, eval(lhs, vars)?, eval(rhs, vars)?)?,
+        .Call { name, args } => {
+            var values: Vec<f64> = [];
+            for arg in args {
+                values.push(eval(arg, vars)?);
+            }
+            call(name, values)?
+        }
+    }
+}
+
+// ── The REPL ────────────────────────────────────────────────────────────
+// What one line produced: its value, and the variable it assigns, if any.
+pub type Answer {
+    value: f64;
+    binds: Option<string>;
+}
+
+pub fn run(src: string, vars: HashMap<string, f64>) -> Answer fails CalcError {
+    var parser = Parser { tokens: tokenize(src)?, pos: 0 };
+    match parser.line()? {
+        .Assign { name, value } => Answer { value: eval(value, vars)?, binds: .Some(name) },
+        .Print(e) => Answer { value: eval(e, vars)?, binds: .None },
+    }
+}
+
+pub fn initial_vars() -> HashMap<string, f64> {
+    var vars: HashMap<string, f64> = HashMap.new();
+    vars.insert("pi", math.pi());
+    vars.insert("e", math.e());
+    vars
+}
+
+// Evaluate one line, print the outcome, and return the variables after it.
+fn enter(var vars: HashMap<string, f64>, src: string) -> HashMap<string, f64> {
+    match run(src, vars) {
+        .Ok(answer) => {
+            println(f"{answer.value}");
+            if let .Some(name) = answer.binds {
+                vars.insert(name, answer.value);
+            }
+        }
+        .Err(e) => {
+            // The prompt is two characters wide, so the caret sits two further in.
+            if let .Some(col) = e.column() {
+                println(f"{" ".repeat(col + 2)}^");
+            }
+            println(f"error: {e}");
+        }
+    }
+    vars
+}
+
+fn scripted() {
+    let script = [
+        // Precedence and associativity.
+        "(2 + 3) * 4.5 - 1",
+        "10 - 2 - 3",
+        "2 ^ 3 ^ 2",
+        "-2 ^ 2",
+        "17 % 5",
+        // Variables and functions.
+        "r = 1.5",
+        "area = pi * r ^ 2",
+        "sqrt(area / pi)",
+        "max(min(3, 9), abs(-7))",
+        // Errors from the lexer, the parser and the evaluator, in that order.
+        "4 $ 2",
+        "1.2.3 + 1",
+        "2 * (3 + 4",
+        "3 4",
+        "radius * 2",
+        "sqrt(1, 2)",
+        "1 / (r - 1.5)",
+    ];
+    var vars = initial_vars();
+    for line in script {
+        println(f"> {line}");
+        vars = enter(vars, line);
+    }
+}
+
+fn interactive() fails io.IoError {
+    println("Hew calculator. Assign with `name = expr`; functions: sqrt abs floor min max.");
+    var vars = initial_vars();
+    loop {
+        print("> ");
+        let .Some(line) = io.read_line()? else {
+            break;
+        };
+        if !line.trim().is_empty() {
+            vars = enter(vars, line);
+        }
+    }
+    println("");
+}
+
+fn main() fails io.IoError {
+    match os.args().get(1) {
+        .Some("-i") => interactive()?,
+        _ => scripted(),
+    }
+}

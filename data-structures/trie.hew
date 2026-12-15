@@ -1,0 +1,155 @@
+// trie.hew — A prefix tree for autocomplete
+//
+// A trie stores words one character per level: every word that starts with
+// "car" lives under the same three nodes, so finding all completions of a
+// prefix means walking the prefix once and then listing that subtree. Lookup
+// cost depends on the length of the word, not on how many words are stored.
+//
+// The nodes live in one Vec and name their children by position in it, with
+// node 0 as the root. Hew collections are values, so a tree of records nested
+// inside each other's maps would copy a whole subtree whenever a walk stepped
+// into it; with indices, an insert or a lookup touches only the nodes on its
+// path. Characters are Unicode scalars, so "café" is four levels deep.
+//
+// Hew features: `var self` methods, `Option` and `let ... else` for "no such
+//   child", iterating a string's chars with `for`, recursion that builds a
+//   Vec, sorted keys for deterministic order.
+// Run: hew run data-structures/trie.hew
+// Output: the word and node counts, completions for a few prefixes, word and
+//   prefix lookups, then the common prefix of a second word list.
+// Tests: hew test tests/trie_test.hew
+
+import std.sort;
+
+type TrieNode {
+    children: HashMap<char, i64>;
+    ends_word: bool;
+}
+
+fn empty_node() -> TrieNode {
+    TrieNode { children: HashMap.new(), ends_word: false }
+}
+
+pub type Trie {
+    nodes: Vec<TrieNode>;
+    words: i64;
+}
+
+impl Trie {
+    fn new() -> Trie {
+        Trie { nodes: [empty_node()], words: 0 }
+    }
+
+    package fn from_words(words: Vec<string>) -> Trie {
+        var trie = Trie.new();
+        for word in words {
+            trie.insert(word);
+        }
+        trie
+    }
+
+    // Follows existing children as far as they go, adds a node for each
+    // character after that, and marks the last node as the end of a word.
+    fn insert(var self, word: string) {
+        var at = 0;
+        for c in word {
+            at = match self.nodes[at].children.get(c) {
+                .Some(child) => child,
+                .None => self.add_child(at, c),
+            };
+        }
+        if !self.nodes[at].ends_word {
+            self.nodes[at].ends_word = true;
+            self.words += 1;
+        }
+    }
+
+    fn add_child(var self, parent: i64, c: char) -> i64 {
+        let child = self.nodes.len();
+        self.nodes.push(empty_node());
+        self.nodes[parent].children.insert(c, child);
+        child
+    }
+
+    // The node reached by spelling out `prefix`, if every step exists.
+    fn find(self, prefix: string) -> Option<i64> {
+        var at = 0;
+        for c in prefix {
+            let .Some(child) = self.nodes[at].children.get(c) else {
+                return .None;
+            };
+            at = child;
+        }
+        .Some(at)
+    }
+
+    package fn contains(self, word: string) -> bool {
+        match self.find(word) {
+            .Some(at) => self.nodes[at].ends_word,
+            .None => false,
+        }
+    }
+
+    package fn has_prefix(self, prefix: string) -> bool {
+        self.find(prefix).is_some()
+    }
+
+    // Every stored word that starts with `prefix`, in code-point order (so
+    // "café" sorts after "cafeteria").
+    package fn complete(self, prefix: string) -> Vec<string> {
+        match self.find(prefix) {
+            .Some(at) => self.words_under(at, prefix),
+            .None => [],
+        }
+    }
+
+    fn words_under(self, at: i64, spelled: string) -> Vec<string> {
+        let node = self.nodes[at];
+        var words: Vec<string> = [];
+        if node.ends_word {
+            words.push(spelled);
+        }
+        for c in sort.sort(node.children.keys()) {
+            let child = node.children[c];
+            let longer = f"{spelled}{c}";
+            words.append(self.words_under(child, longer));
+        }
+        words
+    }
+
+    package fn word_count(self) -> i64 {
+        self.words
+    }
+
+    // The longest prefix shared by every word: walk down while there is
+    // exactly one way to go and no word ends along the way.
+    package fn common_prefix(self) -> string {
+        var prefix = "";
+        var node = self.nodes[0];
+        while !node.ends_word && node.children.len() == 1 {
+            let c = node.children.keys()[0];
+            prefix.push(c);
+            node = self.nodes[node.children[c]];
+        }
+        prefix
+    }
+}
+
+fn main() {
+    let dictionary = Trie.from_words("car card care careful cargo cart cat catalogue dog dot café cafeteria".split(" "));
+    println(f"{dictionary.word_count()} words stored in {dictionary.nodes.len()} nodes");
+    println("");
+    println("Autocomplete:");
+    for prefix in ["car", "cat", "caf", "do", "z"] {
+        let suggestions = dictionary.complete(prefix);
+        println(f"  {prefix}: {suggestions:?}");
+    }
+    println("");
+    println("Lookups:");
+    for word in ["care", "carefully", "ca", "café"] {
+        println(f"  {word}: word {dictionary.contains(word)}, prefix {dictionary.has_prefix(word)}");
+    }
+    println("");
+    let shared_start = Trie.from_words(["interstellar", "internet", "interval", "internal"]);
+    println(f"Common prefix of {shared_start.word_count()} words: {shared_start.common_prefix()}");
+}

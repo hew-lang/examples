@@ -1,0 +1,101 @@
+// dyn_dispatch.hew — Traits, static generics and `dyn Trait` objects
+//
+// A trait names behaviour that several types share. Generics pick the
+// implementation at compile time; `dyn` picks it at run time.
+//
+// Hew features:
+//   - a trait with required methods and a default method that implementations
+//     may override
+//   - static dispatch: `fn f<T: Shape>(x: T)` is compiled once per type
+//   - dynamic dispatch: `x: dyn Shape` picks the method at run time, which is
+//     what lets one Vec hold circles, rectangles and triangles together
+//   - `consume` on a `Vec<dyn Shape>` parameter, so `into_iter()` can move
+//     each trait object out
+// Run:    hew run language/dyn_dispatch.hew
+import std.math;
+
+trait Shape {
+    fn name(self) -> string;
+    fn area(self) -> f64;
+
+    // A default method: every implementation gets it for free.
+    fn summary(self) -> string {
+        f"{self.name()} (area {self.area()})"
+    }
+}
+
+type Circle {
+    radius: f64;
+}
+
+type Rect {
+    width: f64;
+    height: f64;
+}
+
+type Triangle {
+    base: f64;
+    height: f64;
+}
+
+impl Shape for Circle {
+    fn name(self) -> string {
+        "circle"
+    }
+    fn area(self) -> f64 {
+        math.pi() * self.radius * self.radius
+    }
+}
+
+impl Shape for Rect {
+    fn name(self) -> string {
+        "rectangle"
+    }
+    fn area(self) -> f64 {
+        self.width * self.height
+    }
+    // Overrides the default.
+    fn summary(self) -> string {
+        f"{self.width} x {self.height} rectangle"
+    }
+}
+
+impl Shape for Triangle {
+    fn name(self) -> string {
+        "triangle"
+    }
+    fn area(self) -> f64 {
+        0.5 * self.base * self.height
+    }
+}
+
+// Static dispatch: a separate copy is compiled for each concrete T.
+fn describe<T: Shape>(shape: T) -> string {
+    f"static:  {shape.summary()}"
+}
+
+// Dynamic dispatch: one function, the method is chosen at run time.
+fn describe_dyn(shape: dyn Shape) -> string {
+    f"dynamic: {shape.summary()}"
+}
+
+// Trait objects cannot be copied, so the Vec is consumed and `into_iter()`
+// moves each shape out of it.
+fn report(consume shapes: Vec<dyn Shape>) -> f64 {
+    var total = 0.0;
+    for shape in shapes.into_iter() {
+        total += shape.area();
+        println(f"  {shape.summary()}");
+    }
+    total
+}
+
+fn main() {
+    println(describe(Circle { radius: 1.0 }));
+    println(describe_dyn(Rect { width: 2.0, height: 3.0 }));
+    // A heterogeneous collection is only possible with `dyn`.
+    let shapes: Vec<dyn Shape> = [Circle { radius: 2.0 }, Rect { width: 4.0, height: 5.0 }, Triangle { base: 6.0, height: 2.0 }];
+    println("");
+    let total = report(shapes);
+    println(f"Total area: {total}");
+}

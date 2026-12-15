@@ -1,0 +1,171 @@
+// retry_comparison.hew — One retry policy written twice: enum + match, then `machine`
+//
+// The policy: try an operation up to MAX_ATTEMPTS times. After a failure,
+// schedule the next try with exponential backoff (100ms, 200ms, 400ms, ...);
+// when the attempts run out, give up. Both versions consume the same events
+// and produce the same trace.
+//
+// Enums already give per-state data and an exhaustive `match` over
+// (state, event) pairs. What `machine` adds:
+//   - the policy is a table of `on Event: From => To` rules, not a function
+//   - `when` guards and a `const` parameter (MAX) live next to the rule
+//   - an `emits` vocabulary: outputs are collected on the step report
+//     instead of being threaded through return values by hand
+//   - the report's `disposition` says whether a rule fired or `default`
+//     kept the state, so "ignored" events are observable for free
+//   - `state_name()`, `hew machine diagram` and `hew machine list` come
+//     generated from the same declaration
+//
+// Hew features: enums with `match` guards over (state, event) tuples,
+//   `machine` with a `const` parameter, `when` guards, `emits`, `default`
+//   and the step report's `disposition`
+// Run:    hew run machines/retry_comparison.hew
+// Tests:  hew test tests/retry_comparison_test.hew
+const MAX_ATTEMPTS: i64 = 3;
+
+// Side effects the caller should perform. Both versions report these.
+enum Action {
+    Schedule { delay_ms: i64; }
+    GiveUp { attempts: i64; }
+}
+
+fn backoff_ms(attempt: i64) -> i64 {
+    100 * (1 << (attempt - 1))
+}
+
+fn describe(action: Action) -> string {
+    match action {
+        .Schedule { delay_ms } => f"retry in {delay_ms}ms",
+        .GiveUp { attempts } => f"give up after {attempts} attempts",
+    }
+}
+
+// ── Part 1: enum + match ──────────────────────────────────────────────
+enum RetryState {
+    Ready { attempts: i64; }
+    InFlight { attempts: i64; }
+    Succeeded { attempts: i64; }
+    Exhausted { attempts: i64; }
+}
+
+enum RetryEvent {
+    Attempt;
+    Fail;
+    Succeed;
+}
+
+type Step {
+    next: RetryState;
+    actions: Vec<Action>;
+}
+
+fn step(state: RetryState, event: RetryEvent) -> Step {
+    match (state, event) {
+        (.Ready { attempts }, .Attempt) => Step { next: .InFlight { attempts: attempts + 1 }, actions: [] },
+        (.InFlight { attempts }, .Fail) if attempts < MAX_ATTEMPTS => Step { next: .Ready { attempts }, actions: [Action.Schedule { delay_ms: backoff_ms(attempts) }] },
+        (.InFlight { attempts }, .Fail) => Step { next: .Exhausted { attempts }, actions: [Action.GiveUp { attempts }] },
+        (.InFlight { attempts }, .Succeed) => Step { next: .Succeeded { attempts }, actions: [] },
+        // Every other pair is ignored; the wildcard has to be written out.
+        (other, _) => Step { next: other, actions: [] },
+    }
+}
+
+fn state_name(state: RetryState) -> string {
+    match state {
+        .Ready { .. } => "Ready",
+        .InFlight { .. } => "InFlight",
+        .Succeeded { .. } => "Succeeded",
+        .Exhausted { .. } => "Exhausted",
+    }
+}
+
+pub fn run_enum(events: Vec<RetryEvent>) -> Vec<string> {
+    var trace: Vec<string> = [];
+    var state: RetryState = .Ready { attempts: 0 };
+    for event in events {
+        let result = step(state, event);
+        state = result.next;
+        var line = state_name(state);
+        for action in result.actions {
+            line += f" ({describe(action)})";
+        }
+        trace.push(line);
+    }
+    trace
+}
+
+// ── Part 2: machine ───────────────────────────────────────────────────
+// MAX defaults to the same limit as MAX_ATTEMPTS above.
+machine Retry<const MAX: usize = 3> {
+    events {
+        Attempt;
+        Fail;
+        Succeed;
+    }
+    emits {
+        Schedule { delay_ms: i64; }
+        GiveUp { attempts: i64; }
+    }
+
+    state Ready { attempts: usize; }
+    state InFlight { attempts: usize; }
+    state Succeeded { attempts: usize; }
+    state Exhausted { attempts: usize; }
+
+    on Attempt: Ready => InFlight { attempts: state.attempts + 1 }
+    on Fail: InFlight => Ready when state.attempts < MAX {
+        emit Schedule { delay_ms: backoff_ms(state.attempts as i64) };
+        Ready { attempts: state.attempts }
+    }
+    on Fail: InFlight => Exhausted {
+        emit GiveUp { attempts: state.attempts as i64 };
+        Exhausted { attempts: state.attempts }
+    }
+    on Succeed: InFlight => Succeeded { attempts: state.attempts }
+
+    default { state }
+}
+
+fn to_action(output: RetryOutput) -> Action {
+    match output {
+        .Schedule { delay_ms } => Action.Schedule { delay_ms },
+        .GiveUp { attempts } => Action.GiveUp { attempts },
+    }
+}
+
+pub fn run_machine(events: Vec<Retry.Event>) -> Vec<string> {
+    var trace: Vec<string> = [];
+    var retry: Retry = .Ready { attempts: 0 };
+    for event in events {
+        let report = retry.step(event).expect("machine event settles within its transition limit");
+        var line = retry.state_name();
+        for output in report.outputs {
+            line += f" ({describe(to_action(output))})";
+        }
+        if let .Ignored = report.disposition {
+            line += " [ignored]";
+        }
+        trace.push(line);
+    }
+    trace
+}
+
+fn show(label: string, trace: Vec<string>) {
+    println(f"{label}:");
+    for line in trace {
+        println(f"  {line}");
+    }
+}
+
+fn main() {
+    // Two failures, then success on the third attempt.
+    println("Flaky operation");
+    show("enum", run_enum([.Attempt, .Fail, .Attempt, .Fail, .Attempt, .Succeed]));
+    show("machine", run_machine([.Attempt, .Fail, .Attempt, .Fail, .Attempt, .Succeed]));
+    // Every attempt fails; a stray Succeed after giving up changes nothing.
+    // Only the machine's report says the event was ignored.
+    println("");
+    println("Dead operation");
+    show("enum", run_enum([.Attempt, .Fail, .Attempt, .Fail, .Attempt, .Fail, .Succeed]));
+    show("machine", run_machine([.Attempt, .Fail, .Attempt, .Fail, .Attempt, .Fail, .Succeed]));
+}

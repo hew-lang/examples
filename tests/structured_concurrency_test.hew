@@ -1,0 +1,30 @@
+// structured_concurrency_test.hew — Tests for
+// actors/structured-concurrency.hew: a scope joins its tasks, batch `fork`
+// keeps call order, and `scope within` cancels work that misses its deadline.
+//
+// Run: hew test tests/structured_concurrency_test.hew
+import "../actors/structured-concurrency.hew";
+
+#[test]
+fn scope_value_joins_both_forks() {
+    assert(fib_sum(10, 11) == fib(12));
+}
+
+#[test]
+fn batch_fork_keeps_call_order() {
+    assert(squares_in_call_order() == [9, 16, 25]);
+    assert(square_and_half(6) == (36, 3.0));
+}
+
+#[test]
+fn scope_waits_for_bare_forks() {
+    let tally = spawn Tally;
+    tally_in_scope(tally, 10);
+    assert(tally.total().expect("tally is running") == 55);
+}
+
+#[test]
+fn scope_deadline_cancels_slow_work() {
+    assert(square_within(1ms, 50ms) == "finished: 81");
+    assert(square_within(500ms, 50ms) == "cancelled: missed the 50ms deadline");
+}

@@ -1,0 +1,51 @@
+// fft_test.hew — Tests for algorithms/fft.hew
+//
+// Run: hew test tests/fft_test.hew
+
+import std.math;
+
+import "../algorithms/fft.hew";
+
+// A lone impulse has equal energy at every frequency.
+#[test]
+fn fft_of_an_impulse_is_flat() {
+    var impulse = [Complex { re: 0.0, im: 0.0 }; 4];
+    impulse[0] = Complex { re: 1.0, im: 0.0 };
+    let spectrum = fft(impulse).expect("4 is a power of two");
+    assert(spectrum.len() == 4);
+    for bin in spectrum {
+        assert(math.abs(bin.re - 1.0) < 1.0e-12);
+        assert(math.abs(bin.im) < 1.0e-12);
+    }
+}
+
+#[test]
+fn fft_rejects_lengths_that_are_not_powers_of_two() {
+    let six = mix([Tone { cycles: 1, amplitude: 1.0 }], 6);
+    assert(fft(six).err() == .Some(.NotPowerOfTwo(6)));
+    assert(fft([]).err() == .Some(.NotPowerOfTwo(0)));
+}
+
+#[test]
+fn fft_locates_a_pure_tone() {
+    let spectrum = fft(mix([Tone { cycles: 3, amplitude: 1.0 }], 32)).expect("32 is a power of two");
+    assert(strongest_bins(spectrum, 1) == [3]);
+}
+
+#[test]
+fn inverse_fft_restores_the_signal() {
+    let signal = mix([Tone { cycles: 2, amplitude: 1.0 }, Tone { cycles: 7, amplitude: 0.5 }], 16);
+    let restored = inverse_fft(fft(signal).expect("16 is a power of two")).expect("16 is a power of two");
+    assert(restored.len() == signal.len());
+    for i in 0..signal.len() {
+        assert(math.abs(restored[i].re - signal[i].re) < 1.0e-12);
+        assert(math.abs(restored[i].im) < 1.0e-12);
+    }
+}
+
+#[test]
+fn bit_reverse_flips_the_low_bits() {
+    assert(bit_reverse(1, 3) == 4);
+    assert(bit_reverse(6, 3) == 3);
+    assert(bit_reverse(5, 4) == 10);
+}

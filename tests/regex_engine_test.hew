@@ -1,0 +1,137 @@
+// regex_engine_test.hew — Tests for algorithms/regex_engine.hew
+//
+// Run: hew test tests/regex_engine_test.hew
+
+import "../algorithms/regex_engine.hew";
+
+fn regex(pattern: string) -> Regex {
+    compile(pattern).expect("test patterns are well formed")
+}
+
+fn matches(pattern: string, text: string) -> bool {
+    regex(pattern).is_match(text)
+}
+
+// The matched text, or `None`.
+fn found(pattern: string, text: string) -> Option<string> {
+    regex(pattern).find(text).map(|span: (i64, i64)| text[span.0..span.1])
+}
+
+fn has_syntax(text: string) -> bool {
+    for c in text {
+        if ".*+?^$|()[]\\".contains(f"{c}") {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn star_gives_back_what_the_rest_needs() {
+    assert(matches("^a*ab$", "aaab"));
+    assert(matches("^.*b$", "aaab"));
+}
+
+#[test]
+fn plus_needs_at_least_one() {
+    assert(matches("^a+$", "aaa"));
+    assert(!matches("^a+$", ""));
+}
+
+#[test]
+fn optional_matches_zero_or_one() {
+    assert(matches("^ab?c$", "ac"));
+    assert(matches("^ab?c$", "abc"));
+    assert(!matches("^ab?c$", "abbc"));
+}
+
+#[test]
+fn anchors_pin_the_match() {
+    assert(matches("cat", "concatenate"));
+    assert(!matches("^cat", "concatenate"));
+    assert(!matches("cat$", "concatenate"));
+    assert(matches("^$", ""));
+    assert(!matches("^$", "x"));
+}
+
+#[test]
+fn alternation_and_groups() {
+    assert(matches("^(cat|dog)s?$", "dogs"));
+    assert(!matches("^(cat|dog)s?$", "cow"));
+    assert(matches("^(ab)+$", "ababab"));
+    assert(!matches("^(ab)+$", "aba"));
+    assert(matches("^(|x)y$", "y"));
+}
+
+#[test]
+fn classes_and_escapes() {
+    assert(matches("^[a-c]+$", "abcba"));
+    assert(!matches("^[a-c]+$", "abd"));
+    assert(matches("^[^0-9]+$", "no digits"));
+    assert(matches("^\\d\\d:\\d\\d$", "09:45"));
+    assert(matches("^\\w+\\s\\w+$", "snake_case words"));
+    assert(matches("^[a-]+$", "a-a"));
+    assert(matches("^a\\.b$", "a.b"));
+    assert(!matches("^a\\.b$", "axb"));
+}
+
+#[test]
+fn escaped_characters_end_ranges() {
+    assert(found("[!-\\]]+", "a]!") == .Some("]!"));
+    assert(found("[A-\\]]x", "]x") == .Some("]x"));
+}
+
+#[test]
+fn find_prefers_leftmost_then_greedy_then_earlier_alternative() {
+    assert(found("a+", "baaab") == .Some("aaa"));
+    assert(found("a|ab", "abc") == .Some("a"));
+    assert(found("ab|a", "abc") == .Some("ab"));
+    assert(found("x*", "abc") == .Some(""));
+    assert(found("z", "abc").is_none());
+}
+
+#[test]
+fn positions_count_characters_not_bytes() {
+    assert(regex("û.").find("crème brûlée") == .Some((8, 10)));
+    assert(found("[è-ü]+", "crème brûlée") == .Some("è"));
+}
+
+#[test]
+fn malformed_patterns_report_what_and_where() {
+    assert(compile("+a").err() == .Some(RegexError.NothingToRepeat { at: 0, quantifier: '+' }));
+    assert(compile("a*?").err() == .Some(RegexError.NothingToRepeat { at: 2, quantifier: '?' }));
+    assert(compile("x(a|(b)").err() == .Some(RegexError.UnclosedGroup { at: 1 }));
+    assert(compile("ab)").err() == .Some(RegexError.UnmatchedParen { at: 2 }));
+    assert(compile("a[bc").err() == .Some(RegexError.UnclosedClass { at: 1 }));
+    assert(compile("ab\\").err() == .Some(RegexError.DanglingEscape));
+    assert(compile("[z-a]").err() == .Some(RegexError.ReversedRange { at: 1, low: 'z', high: 'a' }));
+    assert(compile("x\\b").err() == .Some(RegexError.UnknownEscape { at: 1, escaped: 'b' }));
+    assert(compile("[a-\\d]").err() == .Some(RegexError.ClassInRange { at: 1 }));
+    assert(compile("[\\.-!]").err() == .Some(RegexError.ReversedRange { at: 1, low: '.', high: '!' }));
+    assert(compile("[\\q]").err() == .Some(RegexError.UnknownEscape { at: 1, escaped: 'q' }));
+}
+
+#[test]
+fn control_escapes_match_control_characters() {
+    assert(found("a\\tb", "x a\tb") == .Some("a\tb"));
+    assert(!matches("\\n", "n"));
+    assert(matches("[\\r\\n]", "line\r\n"));
+    assert(found("1\\.5", "1x5 1.5") == .Some("1.5"));
+}
+
+// Text without regex syntax, used as a pattern, matches exactly itself.
+#[test]
+fn literal_text_matches_itself(text: string) {
+    if has_syntax(text) {
+        return;
+    }
+    assert(matches(f"^{text}$", text));
+    assert(!matches(f"^{text}$", text + "!"));
+}
+
+// `(a?){n}a{n}` sends a backtracking matcher down 2^n paths.
+#[test]
+fn nested_optionals_stay_linear() {
+    let n = 30;
+    assert(matches("^" + "a?".repeat(n) + "a".repeat(n) + "$", "a".repeat(n)));
+}

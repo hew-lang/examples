@@ -1,0 +1,25 @@
+// quine.hew — A program that prints its own source code
+//
+// The whole file is stored in `template` as text, with a tilde standing in
+// for the string literal itself. Printing the template with its first tilde
+// replaced by a quoted, escaped copy of the template reproduces the file
+// exactly. Only the first tilde is replaced, so the one inside the `find`
+// call below, further along, passes through untouched.
+//
+// Hew features: string escapes, `find` returning a scalar position, string
+//   slices (`s[..i]`, `s[i + 1..]`) and `.expect` on an invariant.
+// Run: hew run algorithms/quine.hew | diff - algorithms/quine.hew
+// Output: this file, byte for byte; the `diff` above prints nothing.
+
+// `text` as a string literal: backslashes first, so the escapes added for
+// the quotes and newlines are not escaped again.
+fn quoted(text: string) -> string {
+    let escaped = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n");
+    "\"" + escaped + "\""
+}
+
+fn main() {
+    let template = "// quine.hew — A program that prints its own source code\n//\n// The whole file is stored in `template` as text, with a tilde standing in\n// for the string literal itself. Printing the template with its first tilde\n// replaced by a quoted, escaped copy of the template reproduces the file\n// exactly. Only the first tilde is replaced, so the one inside the `find`\n// call below, further along, passes through untouched.\n//\n// Hew features: string escapes, `find` returning a scalar position, string\n//   slices (`s[..i]`, `s[i + 1..]`) and `.expect` on an invariant.\n// Run: hew run algorithms/quine.hew | diff - algorithms/quine.hew\n// Output: this file, byte for byte; the `diff` above prints nothing.\n\n// `text` as a string literal: backslashes first, so the escapes added for\n// the quotes and newlines are not escaped again.\nfn quoted(text: string) -> string {\n    let escaped = text.replace(\"\\\\\", \"\\\\\\\\\").replace(\"\\\"\", \"\\\\\\\"\").replace(\"\\n\", \"\\\\n\");\n    \"\\\"\" + escaped + \"\\\"\"\n}\n\nfn main() {\n    let template = ~;\n    let marker = template.find(\"~\").expect(\"the template contains a marker\");\n    print(template[..marker] + quoted(template) + template[marker + 1..]);\n}\n";
+    let marker = template.find("~").expect("the template contains a marker");
+    print(template[..marker] + quoted(template) + template[marker + 1..]);
+}

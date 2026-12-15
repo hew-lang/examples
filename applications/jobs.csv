@@ -1,0 +1,3 @@
+input,output,width,height
+sample_input.png,sample_output_100.png,100,100
+sample_input.png,sample_output_32.png,32,32

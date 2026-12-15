@@ -1,0 +1,98 @@
+// mandelbrot.hew — Mandelbrot set rendered as a PPM (P3) image
+//
+// For each pixel, iterate z = z² + c and count the steps until |z| passes a
+// large bailout radius. Points that never escape belong to the set and are
+// painted black. The rest are coloured by a fractional step count, which
+// removes the banding that a whole number of steps would leave.
+//
+// Hew features: tight numeric loops with `f64`, `Option<f64>` for "never
+//   escaped", a `Display` impl for a colour record, and f-strings for the
+//   image format.
+// Run: hew run algorithms/mandelbrot.hew > mandelbrot.ppm
+// Output: an 800x600 plain PPM image on standard output.
+// Tests: hew test tests/mandelbrot_test.hew
+
+import std.math;
+
+const WIDTH: i64 = 800;
+
+const HEIGHT: i64 = 600;
+
+const MAX_ITER: i64 = 100;
+
+// Squared bailout radius. Escaping far past 2 costs a few steps and makes
+// the fractional step count smooth.
+const BAILOUT_SQ: f64 = 256.0;
+
+// Steps per sweep of the colour wave: shorter cycles show more contours.
+const COLOUR_CYCLE: f64 = 30.0;
+
+// Viewport: real axis [-2.5, 1.0], imaginary axis [-1.0, 1.0]
+const X_MIN: f64 = -2.5;
+
+const X_MAX: f64 = 1.0;
+
+const Y_MIN: f64 = -1.0;
+
+const Y_MAX: f64 = 1.0;
+
+type Rgb {
+    red: i64;
+    green: i64;
+    blue: i64;
+}
+
+impl Display for Rgb {
+    fn fmt(self) -> string {
+        f"{self.red} {self.green} {self.blue}"
+    }
+}
+
+// The fractional step at which c = (cx, cy) escapes, or `None` if it never
+// does within MAX_ITER steps.
+pub fn escape_time(cx: f64, cy: f64) -> Option<f64> {
+    var zx = 0.0;
+    var zy = 0.0;
+    for step in 0..MAX_ITER {
+        let zx2 = zx * zx;
+        let zy2 = zy * zy;
+        let modulus_sq = zx2 + zy2;
+        if modulus_sq > BAILOUT_SQ {
+            // Interpolate between steps from how far past the radius z landed.
+            return .Some(step as f64 + 1.0 - math.log2(0.5 * math.log(modulus_sq)));
+        }
+        zy = 2.0 * zx * zy + cy;
+        zx = zx2 - zy2 + cx;
+    }
+    .None
+}
+
+// One colour channel from a sine wave, offset by `phase` per channel.
+fn wave(t: f64, phase: f64) -> i64 {
+    ((math.sin(2.0 * math.pi() * t + phase) * 0.5 + 0.5) * 255.0) as i64
+}
+
+fn palette(steps: f64) -> Rgb {
+    let t = steps / COLOUR_CYCLE;
+    let third = 2.0 * math.pi() / 3.0;
+    Rgb { red: wave(t, 0.0), green: wave(t, third), blue: wave(t, 2.0 * third) }
+}
+
+fn main() {
+    println("P3");
+    println(f"{WIDTH} {HEIGHT}");
+    println("255");
+    let x_step = (X_MAX - X_MIN) / (WIDTH - 1) as f64;
+    let y_step = (Y_MAX - Y_MIN) / (HEIGHT - 1) as f64;
+    for py in 0..HEIGHT {
+        for px in 0..WIDTH {
+            let cx = X_MIN + px as f64 * x_step;
+            let cy = Y_MIN + py as f64 * y_step;
+            let pixel = match escape_time(cx, cy) {
+                .Some(steps) => palette(steps),
+                .None => Rgb { red: 0, green: 0, blue: 0 },
+            };
+            println(f"{pixel}");
+        }
+    }
+}

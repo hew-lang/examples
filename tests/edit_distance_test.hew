@@ -1,0 +1,173 @@
+// edit_distance_test.hew — Tests for algorithms/edit_distance.hew
+//
+// Scripts can tie, so most tests check what any correct answer must satisfy
+// rather than one particular answer.
+//
+// Run: hew test tests/edit_distance_test.hew
+
+import std.iter;
+
+import std.math;
+
+import "../algorithms/edit_distance.hew";
+
+fn chars(text: string) -> Vec<char> {
+    iter.collect(text.iter())
+}
+
+// The sequence an edit script starts from: everything it keeps, replaces or
+// deletes.
+fn source_of<T: Clone>(edits: Vec<Edit<T>>) -> Vec<T> {
+    var items: Vec<T> = [];
+    for edit in edits {
+        match edit {
+            .Keep(x) | .Delete(x) => items.push(x),
+            .Substitute(from, _) => items.push(from),
+            .Insert(_) => {}
+        }
+    }
+    items
+}
+
+// The sequence an edit script ends with: everything it keeps, writes or
+// inserts.
+fn target_of<T: Clone>(edits: Vec<Edit<T>>) -> Vec<T> {
+    var items: Vec<T> = [];
+    for edit in edits {
+        match edit {
+            .Keep(x) | .Insert(x) => items.push(x),
+            .Substitute(_, to) => items.push(to),
+            .Delete(_) => {}
+        }
+    }
+    items
+}
+
+fn changes<T>(edits: Vec<Edit<T>>) -> i64 {
+    var count = 0;
+    for edit in edits {
+        if let .Keep(_) = edit {
+            continue;
+        }
+        count += 1;
+    }
+    count
+}
+
+// Generated values almost never repeat, which would leave nothing for the
+// tables to match. Folding them into a three-letter alphabet and capping the
+// length keeps matches common and the naive references below fast.
+fn letters(values: Vec<i64>) -> Vec<i64> {
+    let short = values[0..math.min(values.len(), 6)];
+    short.map(|v| math.abs(v % 3))
+}
+
+// The recurrences tried every way, with no table.
+fn naive_levenshtein(a: Vec<i64>, b: Vec<i64>, i: i64, j: i64) -> i64 {
+    if i == a.len() {
+        return b.len() - j;
+    }
+    if j == b.len() {
+        return a.len() - i;
+    }
+    if a[i] == b[j] {
+        return naive_levenshtein(a, b, i + 1, j + 1);
+    }
+    let substitute = naive_levenshtein(a, b, i + 1, j + 1);
+    let delete = naive_levenshtein(a, b, i + 1, j);
+    let insert = naive_levenshtein(a, b, i, j + 1);
+    1 + math.min(substitute, math.min(delete, insert))
+}
+
+fn naive_lcs_length(a: Vec<i64>, b: Vec<i64>, i: i64, j: i64) -> i64 {
+    if i == a.len() || j == b.len() {
+        return 0;
+    }
+    if a[i] == b[j] {
+        return 1 + naive_lcs_length(a, b, i + 1, j + 1);
+    }
+    math.max(naive_lcs_length(a, b, i + 1, j), naive_lcs_length(a, b, i, j + 1))
+}
+
+// --- Edit distance ---
+
+#[test]
+fn edit_distance_of_known_pairs() {
+    assert(edit_distance("kitten", "sitting") == 3);
+    assert(edit_distance("flaw", "lawn") == 2);
+    assert(edit_distance("", "abc") == 3);
+    assert(edit_distance("abc", "") == 3);
+    assert(edit_distance("same", "same") == 0);
+}
+
+#[test]
+fn edit_distance_counts_characters_not_bytes() {
+    assert(edit_distance("café", "cafe") == 1);
+}
+
+#[test]
+fn edit_script_prefers_substitution_on_a_tie() {
+    let script = edit_script(chars("kitten"), chars("sitting"));
+    assert(script == [Edit.Substitute('k', 's'), .Keep('i'), .Keep('t'), .Keep('t'), .Substitute('e', 'i'), .Keep('n'), .Insert('g')]);
+}
+
+#[test]
+fn levenshtein_matches_the_naive_recurrence(xs: Vec<i64>, ys: Vec<i64>) {
+    let a = letters(xs);
+    let b = letters(ys);
+    let distance = levenshtein(a, b);
+    assert(distance == naive_levenshtein(a, b, 0, 0));
+    assert(distance == levenshtein(b, a));
+    assert(levenshtein(a, a) == 0);
+}
+
+#[test]
+fn edit_script_turns_a_into_b_in_distance_steps(xs: Vec<i64>, ys: Vec<i64>) {
+    let a = letters(xs);
+    let b = letters(ys);
+    let script = edit_script(a, b);
+    assert(source_of(script) == a);
+    assert(target_of(script) == b);
+    assert(changes(script) == levenshtein(a, b));
+}
+
+#[test]
+fn suggest_picks_the_closest_command_within_reach() {
+    let commands = ["commit", "push", "pull", "status"];
+    assert(suggest("stauts", commands, 2) == .Some("status"));
+    assert(suggest("pul", commands, 2) == .Some("pull"));
+    assert(suggest("frobnicate", commands, 2).is_none());
+    assert(suggest("anything", [], 2).is_none());
+}
+
+#[test]
+fn suggest_breaks_ties_by_order() {
+    assert(suggest("pusl", ["push", "pull"], 1) == .Some("push"));
+    assert(suggest("pusl", ["pull", "push"], 1) == .Some("pull"));
+}
+
+// --- Longest common subsequence and diff ---
+
+#[test]
+fn longest_common_subsequence_of_known_pairs() {
+    assert(longest_common_subsequence(chars("AGGTAB"), chars("GXTXAYB")) == chars("GTAB"));
+    assert(longest_common_subsequence(chars("ABCBDAB"), chars("BDCABA")).len() == 4);
+    assert(longest_common_subsequence(chars("abc"), chars("xyz")).is_empty());
+}
+
+#[test]
+fn diff_lists_removed_lines_before_added_ones() {
+    let edits = diff(["a", "b", "c"], ["a", "x", "c", "d"]);
+    assert(edits == [Edit.Keep("a"), .Delete("b"), .Insert("x"), .Keep("c"), .Insert("d")]);
+}
+
+#[test]
+fn diff_keeps_a_longest_common_subsequence(xs: Vec<i64>, ys: Vec<i64>) {
+    let a = letters(xs);
+    let b = letters(ys);
+    let edits = diff(a, b);
+    assert(source_of(edits) == a);
+    assert(target_of(edits) == b);
+    assert(edits.len() - changes(edits) == naive_lcs_length(a, b, 0, 0));
+    assert(levenshtein(a, b) <= changes(edits), "a diff is an edit script without substitutions");
+}

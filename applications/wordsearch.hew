@@ -1,0 +1,197 @@
+// wordsearch.hew — A word search puzzle generator
+//
+// Places ten words in a 15x15 grid, each in one of eight directions (across,
+// down, the diagonals, and their reverses), fills the empty cells with random
+// letters, then prints the puzzle, an answer key and the solution grid.
+// Words may cross where they share a letter.
+//
+// Hew features:
+//   - a `Grid` record whose `at(row, col)` returns `Option<char>`, so a word
+//     running off the edge is a `None` rather than a bounds calculation
+//   - a `gen fn` that walks a placed word cell by cell, shared by the code
+//     that checks a placement and the code that writes it
+//   - a table of `Direction` records instead of parallel arrays
+//   - a seeded `random.Rng` wrapped in a type whose `var self` method
+//     advances the caller's stream, so every run prints the same puzzle
+// Run:    hew run applications/wordsearch.hew
+// Output: the puzzle, an answer key and the solution grid; exits 1 if a
+//         word could not be placed
+// Tests:  hew test tests/wordsearch_test.hew
+import std.io;
+
+import std.random;
+
+import std.string;
+
+const SIZE: i64 = 15;
+
+const EMPTY: char = '.';
+
+const LETTERS: string = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+pub type Direction {
+    name: string;
+    dr: i64;
+    dc: i64;
+}
+
+pub fn directions() -> Vec<Direction> {
+    [
+        // The four forward directions, then their reverses.
+        Direction { name: "across", dr: 0, dc: 1 },
+        Direction { name: "down", dr: 1, dc: 0 },
+        Direction { name: "down-right", dr: 1, dc: 1 },
+        Direction { name: "down-left", dr: 1, dc: -1 },
+        Direction { name: "backwards", dr: 0, dc: -1 },
+        Direction { name: "up", dr: -1, dc: 0 },
+        Direction { name: "up-left", dr: -1, dc: -1 },
+        Direction { name: "up-right", dr: -1, dc: 1 },
+    ]
+}
+
+// A square grid of letters, stored row by row.
+pub type Grid {
+    cells: Vec<char>;
+}
+
+impl Grid {
+    pub fn new() -> Grid {
+        Grid { cells: [EMPTY; SIZE * SIZE] }
+    }
+
+    // The letter at (row, col), or `None` off the edge of the grid.
+    pub fn at(self, row: i64, col: i64) -> Option<char> {
+        if row < 0 || row >= SIZE || col < 0 || col >= SIZE {
+            return .None;
+        }
+        .Some(self.cells[row * SIZE + col])
+    }
+
+    fn put(var self, row: i64, col: i64, letter: char) {
+        self.cells[row * SIZE + col] = letter;
+    }
+
+    fn print(self) {
+        for row in 0..SIZE {
+            var letters: Vec<string> = [];
+            for col in 0..SIZE {
+                letters.push(f"{self.at(row, col) ?? EMPTY}");
+            }
+            println(letters.join(" "));
+        }
+    }
+}
+
+pub type Placement {
+    word: string;
+    row: i64;
+    col: i64;
+    direction: Direction;
+}
+
+// Each letter of a placed word with the cell it lands on.
+gen fn letter_cells(p: Placement) -> (i64, i64, char) {
+    var row = p.row;
+    var col = p.col;
+    for letter in p.word {
+        yield (row, col, letter);
+        row += p.direction.dr;
+        col += p.direction.dc;
+    }
+}
+
+// A word fits if every letter lands on the grid, on an empty cell or on the
+// same letter.
+pub fn fits(grid: Grid, p: Placement) -> bool {
+    for (row, col, letter) in letter_cells(p) {
+        match grid.at(row, col) {
+            .Some(cell) if cell == EMPTY || cell == letter => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+pub fn place(var grid: Grid, p: Placement) -> Grid {
+    for (row, col, letter) in letter_cells(p) {
+        grid.put(row, col, letter);
+    }
+    grid
+}
+
+// A seeded random stream. `random.Rng` is a value, so a function that takes one
+// only advances its own copy; the methods of `Dice` take `var self` and advance
+// the caller's stream.
+type Dice {
+    rng: random.Rng;
+}
+
+impl Dice {
+    fn new(seed: i64) -> Dice {
+        Dice { rng: random.Rng.new(seed) }
+    }
+
+    // A number in 0..n.
+    fn roll(var self, n: i64) -> i64 {
+        self.rng.range(0, n).expect("positive die size")
+    }
+
+    // Try random positions and directions until the word fits.
+    fn find_spot(var self, grid: Grid, word: string) -> Option<Placement> {
+        let dirs = directions();
+        let dir_count = dirs.len();
+        for _ in 0..200 {
+            let p = Placement { word, row: self.roll(SIZE), col: self.roll(SIZE), direction: dirs[self.roll(dir_count)] };
+            if fits(grid, p) {
+                return .Some(p);
+            }
+        }
+        .None
+    }
+
+    // Fill every empty cell with a random letter.
+    fn fill(var self, var grid: Grid) -> Grid {
+        let letter_count = LETTERS.len();
+        for row in 0..SIZE {
+            for col in 0..SIZE {
+                if grid.at(row, col) == .Some(EMPTY) {
+                    grid.put(row, col, LETTERS[self.roll(letter_count)]);
+                }
+            }
+        }
+        grid
+    }
+}
+
+// Exits 1 when a word could not be placed.
+fn main() -> i32 {
+    var dice = Dice.new(42);
+    let words = ["ACTOR", "COMPILER", "GENERATOR", "PATTERN", "LAMBDA", "STREAM", "TRAIT", "SPAWN", "YIELD", "MATCH"];
+    var solution = Grid.new();
+    var placed: Vec<Placement> = [];
+    for word in words {
+        match dice.find_spot(solution, word) {
+            .Some(p) => {
+                solution = place(solution, p);
+                placed.push(p);
+            }
+            .None => {
+                let _ = io.write_err(f"could not place {word}\n");
+            }
+        }
+    }
+    // Records are values: filling a copy leaves `solution` as it was.
+    let puzzle = dice.fill(solution);
+    println("=== Word Search ===");
+    println("");
+    puzzle.print();
+    println("");
+    println("Answer key (rows and columns count from 1):");
+    for p in placed {
+        println(f"  {p.word.pad_right(10, ' ')} row {p.row + 1}, column {p.col + 1}, {p.direction.name}");
+    }
+    println("");
+    println("Solution:");
+    solution.print();
+    if placed.len() == words.len() { 0 } else { 1 }
+}

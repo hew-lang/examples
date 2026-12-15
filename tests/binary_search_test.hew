@@ -1,0 +1,76 @@
+// binary_search_test.hew — Tests for algorithms/binary_search.hew
+//
+// Run: hew test tests/binary_search_test.hew
+
+import std.sort;
+
+import "../algorithms/binary_search.hew";
+
+#[test]
+fn binary_search_finds_each_position() {
+    let sorted = [1, 3, 5, 7, 9];
+    for index in 0..sorted.len() {
+        assert(binary_search(sorted, sorted[index]) == .Some(index));
+    }
+}
+
+#[test]
+fn binary_search_misses_absent_values() {
+    let sorted = [1, 3, 5];
+    assert(binary_search(sorted, 0) == .None);
+    assert(binary_search(sorted, 4) == .None);
+    assert(binary_search(sorted, 6) == .None);
+}
+
+#[test]
+fn binary_search_on_empty_is_none() {
+    let empty: Vec<i64> = [];
+    assert(binary_search(empty, 1) == .None);
+}
+
+#[test]
+fn binary_search_reports_the_leftmost_duplicate() {
+    assert(binary_search([1, 3, 3, 3, 5], 3) == .Some(1));
+}
+
+#[test]
+fn binary_search_works_on_strings() {
+    let words = ["apple", "banana", "cherry"];
+    assert(binary_search(words, "banana") == .Some(1));
+    assert(binary_search(words, "blueberry") == .None);
+}
+
+#[test]
+fn lower_bound_is_the_insertion_point() {
+    let sorted = [10, 20, 30];
+    assert(lower_bound(sorted, 5) == 0);
+    assert(lower_bound(sorted, 20) == 1);
+    assert(lower_bound(sorted, 25) == 2);
+    assert(lower_bound(sorted, 99) == 3);
+}
+
+// The insertion point is the number of elements below the target.
+#[test]
+fn lower_bound_counts_smaller_elements(values: Vec<i64>, target: i64) {
+    let sorted = sort.sort(values);
+    var smaller = 0;
+    for value in sorted {
+        if value < target {
+            smaller += 1;
+        }
+    }
+    assert(lower_bound(sorted, target) == smaller);
+}
+
+// Any value taken from a sorted vector is found: the reported index holds
+// an equal value, and no earlier index does.
+#[test]
+fn binary_search_finds_every_member(values: Vec<i64>) {
+    let sorted = sort.sort(values);
+    for value in sorted {
+        let index = binary_search(sorted, value) ?? -1;
+        assert(index >= 0);
+        assert(sorted[index] == value);
+        assert(index == 0 || sorted[index - 1] < value);
+    }
+}

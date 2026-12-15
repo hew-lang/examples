@@ -1,0 +1,67 @@
+// job_pipeline_test.hew — Tests for machines/job_pipeline.hew, imported
+// directly.
+//
+// Run: hew test tests/job_pipeline_test.hew
+import "../machines/job_pipeline.hew";
+
+// Step a fresh job through `events`; return where it ends up.
+fn job_after(events: Vec<Job.Event>) -> Job {
+    var job: Job = .Queued;
+    for event in events {
+        let _ = job.step(event).expect("machine event settles within its transition limit");
+    }
+    job
+}
+
+#[test]
+fn a_crash_fails_the_job_from_any_running_substate() {
+    var validating = job_after([.Submit]);
+    assert(validating == .Validating);
+    let _ = validating.step(.Crash { why: "disk full" }).expect("machine event settles within its transition limit");
+    assert(validating == .Failed { reason: "disk full" });
+    var processing = job_after([.Submit, .Validated, .Progress { pct: 40 }]);
+    assert(processing == .Processing { pct: 40 });
+    let _ = processing.step(.Crash { why: "disk full" }).expect("machine event settles within its transition limit");
+    assert(processing == .Failed { reason: "disk full" });
+}
+
+#[test]
+fn entering_and_leaving_running_logs_the_worker() {
+    var job: Job = .Queued;
+    let entered = job.step(.Submit).expect("machine event settles within its transition limit");
+    assert(entered.outputs == [JobOutput.Log { text: "worker acquired" }]);
+    let left = job.step(.Crash { why: "disk full" }).expect("machine event settles within its transition limit");
+    assert(left.outputs == [JobOutput.Log { text: "worker released" }]);
+}
+
+#[test]
+fn the_job_finishes_at_one_hundred_percent() {
+    assert(job_after([.Submit, .Validated, .Progress { pct: 40 }, .Progress { pct: 100 }]) == .Done);
+}
+
+#[test]
+fn a_failed_job_can_be_retried() {
+    let failed = job_after([.Submit, .Crash { why: "disk full" }]);
+    assert(failed == .Failed { reason: "disk full" });
+    assert(job_after([.Submit, .Crash { why: "disk full" }, .Retry]) == .Queued);
+}
+
+#[test]
+fn events_out_of_place_leave_the_job_unchanged() {
+    assert(job_after([.Retry]) == .Queued);
+    assert(job_after([.Submit, .Submit]) == .Validating);
+}
+
+#[test]
+fn cancellation_and_interruption_need_an_explicit_retry() {
+    for event in [Job.Event.Cancel, Job.Event.Interrupt] {
+        var job = job_after([.Submit, .Validated, .Progress { pct: 50 }, event]);
+        assert(job == Job.Cancelled || job == Job.Interrupted);
+        let _ = job.step(.Submit).expect("machine event settles within its transition limit");
+        assert(job != Job.Queued);
+        let _ = job.step(.Retry).expect("machine event settles within its transition limit");
+        assert(job == Job.Queued);
+    }
+    assert(job_after([.Cancel]) == Job.Cancelled);
+    assert(job_after([.Interrupt]) == Job.Interrupted);
+}

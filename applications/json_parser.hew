@@ -1,0 +1,375 @@
+// json_parser.hew — A JSON parser and pretty-printer with precise errors
+//
+// A complete recursive-descent parser for RFC 8259 JSON: objects, arrays,
+// strings (every escape, including `\uXXXX` and surrogate pairs), numbers
+// (validated against the JSON grammar), `true`, `false` and `null`.
+// `std.encoding.json` is the production parser; this example shows how one
+// is built.
+//
+// Hew features:
+//   - a recursive `Json` enum as the document tree
+//   - a `Parser` record whose `var self` methods move a cursor through the
+//     text; `src.get(pos)` returns `Option<char>`, so the end of input is a
+//     `None` rather than a bounds check
+//   - a `JsonError` enum with positions, `fails` and `?` instead of
+//     sentinel values or panics
+//   - `match` to render the tree back to indented JSON text
+// Run:    hew run applications/json_parser.hew
+// Output: a sample document, its value count and its indented form, then
+//         the error for each of a dozen malformed inputs
+// Tests:  hew test tests/json_parser_test.hew
+import std.string;
+
+pub enum Json {
+    Null;
+    Bool(bool);
+    Number(f64);
+    Str(string);
+    Array(Vec<Json>);
+    // Fields keep their document order.
+    Object(Vec<(string, Json)>);
+}
+
+pub enum JsonError {
+    UnexpectedEnd;
+    Unexpected { found: char; expected: string; at: i64; }
+    BadNumber { text: string; at: i64; }
+    BadEscape { at: i64; }
+    ControlChar { at: i64; }
+    TrailingInput { at: i64; }
+}
+
+impl Display for JsonError {
+    fn fmt(self) -> string {
+        match self {
+            .UnexpectedEnd => "unexpected end of input",
+            .Unexpected { found, expected, at } => f"expected {expected} at offset {at}, found `{found}`",
+            .BadNumber { text, at } => f"malformed number `{text}` at offset {at}",
+            .BadEscape { at } => f"invalid escape sequence at offset {at}",
+            .ControlChar { at } => f"unescaped control character at offset {at}",
+            .TrailingInput { at } => f"unexpected text after the document at offset {at}",
+        }
+    }
+}
+
+impl Error for JsonError {}
+
+// Positions count characters, the same unit as string indexing.
+type Parser {
+    src: string;
+    pos: i64;
+}
+
+impl Parser {
+    fn peek(self) -> Option<char> {
+        self.src.get(self.pos)
+    }
+
+    fn next(var self) -> char fails JsonError {
+        let .Some(c) = self.peek() else {
+            return error .UnexpectedEnd;
+        };
+        self.pos += 1;
+        c
+    }
+
+    // Consume the next character if it is `c`.
+    fn eat(var self, c: char) -> bool {
+        if self.peek() == .Some(c) {
+            self.pos += 1;
+            return true;
+        }
+        false
+    }
+
+    // Consume `want` or fail, naming what the grammar expected here.
+    fn expect(var self, want: char, expected: string) fails JsonError {
+        let at = self.pos;
+        let found = self.next()?;
+        if found != want {
+            return error .Unexpected { found, expected, at };
+        }
+    }
+
+    fn skip_whitespace(var self) {
+        while let .Some(c) = self.peek() && (c == ' ' || c == '\n' || c == '\r' || c == '\t') {
+            self.pos += 1;
+        }
+    }
+
+    fn document(var self) -> Json fails JsonError {
+        let root = self.value()?;
+        self.skip_whitespace();
+        if self.pos < self.src.len() {
+            return error .TrailingInput { at: self.pos };
+        }
+        root
+    }
+
+    fn value(var self) -> Json fails JsonError {
+        self.skip_whitespace();
+        let .Some(c) = self.peek() else {
+            return error .UnexpectedEnd;
+        };
+        match c {
+            '{' => self.object()?,
+            '[' => self.array()?,
+            '"' => Json.Str(self.string_literal()?),
+            't' => self.keyword("true", .Bool(true))?,
+            'f' => self.keyword("false", .Bool(false))?,
+            'n' => self.keyword("null", .Null)?,
+            _ if c == '-' || c.is_digit() => Json.Number(self.number()?),
+            _ => return error .Unexpected { found: c, expected: "a value", at: self.pos },
+        }
+    }
+
+    fn keyword(var self, word: string, value: Json) -> Json fails JsonError {
+        for c in word {
+            self.expect(c, f"`{word}`")?;
+        }
+        value
+    }
+
+    fn array(var self) -> Json fails JsonError {
+        self.expect('[', "`[`")?;
+        var items: Vec<Json> = [];
+        self.skip_whitespace();
+        if self.eat(']') {
+            return Json.Array(items);
+        }
+        loop {
+            items.push(self.value()?);
+            self.skip_whitespace();
+            if !self.eat(',') {
+                break;
+            }
+        }
+        self.expect(']', "`,` or `]`")?;
+        Json.Array(items)
+    }
+
+    fn object(var self) -> Json fails JsonError {
+        self.expect('{', "`{`")?;
+        var fields: Vec<(string, Json)> = [];
+        self.skip_whitespace();
+        if self.eat('}') {
+            return Json.Object(fields);
+        }
+        loop {
+            self.skip_whitespace();
+            if self.peek() != .Some('"') {
+                let at = self.pos;
+                return error .Unexpected { found: self.next()?, expected: "a string key", at };
+            }
+            let key = self.string_literal()?;
+            self.skip_whitespace();
+            self.expect(':', "`:`")?;
+            fields.push((key, self.value()?));
+            self.skip_whitespace();
+            if !self.eat(',') {
+                break;
+            }
+        }
+        self.expect('}', "`,` or `}`")?;
+        Json.Object(fields)
+    }
+
+    fn string_literal(var self) -> string fails JsonError {
+        self.expect('"', "`\"`")?;
+        var out = "";
+        loop {
+            let at = self.pos;
+            match self.next()? {
+                '"' => break,
+                '\\' => out.push(self.escape(at)?),
+                c if (c as i64) < 0x20 => return error .ControlChar { at },
+                c => out.push(c),
+            }
+        }
+        out
+    }
+
+    // Decode the escape whose backslash is at `at`.
+    fn escape(var self, at: i64) -> char fails JsonError {
+        match self.next()? {
+            '"' => '"',
+            '\\' => '\\',
+            '/' => '/',
+            'b' => '\u{8}',
+            'f' => '\u{c}',
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            'u' => {
+                let code = self.code_point(at)?;
+                let .Some(c) = code.try_to_char() else {
+                    return error .BadEscape { at };
+                };
+                c
+            }
+            _ => return error .BadEscape { at },
+        }
+    }
+
+    // The code point of a `\uXXXX` escape. Code points above U+FFFF are
+    // written as a surrogate pair: a high surrogate, then `\u` and a low one.
+    fn code_point(var self, at: i64) -> i64 fails JsonError {
+        let unit = self.hex4(at)?;
+        if unit < 0xD800 || unit > 0xDFFF {
+            return unit;
+        }
+        if unit > 0xDBFF || !self.eat('\\') || !self.eat('u') {
+            return error .BadEscape { at };
+        }
+        let low = self.hex4(at)?;
+        if low < 0xDC00 || low > 0xDFFF {
+            return error .BadEscape { at };
+        }
+        0x10000 + (unit - 0xD800) * 0x400 + (low - 0xDC00)
+    }
+
+    fn hex4(var self, at: i64) -> i64 fails JsonError {
+        var value = 0;
+        for _ in 0..4 {
+            let c = self.next()?;
+            let .Some(digit) = c.to_digit(16) else {
+                return error .BadEscape { at };
+            };
+            value = value * 16 + digit;
+        }
+        value
+    }
+
+    // Consume a run of ASCII digits and return how many there were.
+    fn digits(var self) -> i64 {
+        let start = self.pos;
+        while let .Some(c) = self.peek() && c.is_digit() {
+            self.pos += 1;
+        }
+        self.pos - start
+    }
+
+    // number = '-'? ('0' | [1-9] digit*) ('.' digit+)? ([eE] [+-]? digit+)?
+    fn number(var self) -> f64 fails JsonError {
+        let start = self.pos;
+        let _ = self.eat('-');
+        let leading_zero = self.peek() == .Some('0');
+        let int_digits = self.digits();
+        var valid = int_digits > 0 && !(leading_zero && int_digits > 1);
+        if self.eat('.') {
+            valid = valid && self.digits() > 0;
+        }
+        if self.eat('e') || self.eat('E') {
+            let _ = self.eat('+') || self.eat('-');
+            valid = valid && self.digits() > 0;
+        }
+        let text = self.src[start..self.pos];
+        if !valid {
+            return error .BadNumber { text, at: start };
+        }
+        text.to_float() handle _ {
+            return error .BadNumber { text, at: start };
+        }
+    }
+}
+
+pub fn parse(text: string) -> Json fails JsonError {
+    var parser = Parser { src: text, pos: 0 };
+    parser.document()?
+}
+
+// ── Printing ────────────────────────────────────────────────────────────
+const HEX: string = "0123456789abcdef";
+
+// The escape sequence for `c` inside a JSON string, if it needs one. Raw
+// control characters are not allowed, so those without a short escape
+// become `\u00XX`.
+fn escape_sequence(c: char) -> Option<string> {
+    let code = c as i64;
+    match c {
+        '"' => .Some("\\\""),
+        '\\' => .Some("\\\\"),
+        '\u{8}' => .Some("\\b"),
+        '\u{c}' => .Some("\\f"),
+        '\n' => .Some("\\n"),
+        '\r' => .Some("\\r"),
+        '\t' => .Some("\\t"),
+        _ if code < 0x20 => .Some(f"\\u00{HEX[code / 16]}{HEX[code % 16]}"),
+        _ => .None,
+    }
+}
+
+pub fn quote(s: string) -> string {
+    var out = "\"";
+    for c in s {
+        match escape_sequence(c) {
+            .Some(escaped) => {
+                out += escaped;
+            }
+            .None => out.push(c),
+        }
+    }
+    out + "\""
+}
+
+// Whole numbers print without a fraction, as JSON writers conventionally do.
+fn number_text(n: f64) -> string {
+    let whole = n as i64;
+    match whole as f64 == n {
+        true => f"{whole}",
+        false => f"{n}",
+    }
+}
+
+// Render `j` as indented JSON. `indent` is the indentation of the line the
+// value starts on; nested members go one level deeper.
+pub fn render(j: Json, indent: string) -> string {
+    let inner = indent + "  ";
+    match j {
+        .Null => "null",
+        .Bool(b) => f"{b}",
+        .Number(n) => number_text(n),
+        .Str(s) => quote(s),
+        .Array(items) if items.is_empty() => "[]",
+        .Object(fields) if fields.is_empty() => "{}",
+        .Array(items) => {
+            let lines = items.map(|item| inner + render(item, inner));
+            f"[\n{lines.join(",\n")}\n{indent}]"
+        }
+        .Object(fields) => {
+            let lines = fields.map(|field| f"{inner}{quote(field.0)}: {render(field.1, inner)}");
+            f"\{\n{lines.join(",\n")}\n{indent}\}"
+        }
+    }
+}
+
+// The number of values in the tree, containers included.
+pub fn count_values(j: Json) -> i64 {
+    match j {
+        .Array(items) => items.reduce(|n, item| n + count_values(item), 1),
+        .Object(fields) => fields.reduce(|n, field| n + count_values(field.1), 1),
+        _ => 1,
+    }
+}
+
+fn main() {
+    let doc = "{\"name\": \"Hew\", \"version\": 0.6, \"tags\": [\"actors\", \"machines\", \"generators\"], \"limits\": {\"mailbox\": 1024, \"ratio\": -2.5e-3, \"strict\": true, \"owner\": null}, \"escapes\": \"tab\\there \\\"quoted\\\" \\u00e9 \\ud83d\\ude80 bell\\u0007 backspace\\b\", \"empty\": [{}, []]}";
+    println(f"Input: {doc}");
+    println("");
+    match parse(doc) {
+        .Ok(root) => {
+            println(f"Parsed {count_values(root)} values:");
+            println(render(root, ""));
+        }
+        .Err(e) => println(f"The sample document did not parse: {e}"),
+    }
+    println("");
+    println("Malformed inputs:");
+    let bad = ["", "[1, 2", "{\"a\" 1}", "{key: 1}", "[01]", "[1.]", "-", "\"\\x\"", "\"\\ud83d\"", "tru", "[1] x", "\"tab\there\""];
+    for text in bad {
+        match parse(text) {
+            .Ok(value) => println(f"  {quote(text)}: parsed as {render(value, "")}"),
+            .Err(e) => println(f"  {quote(text)}: {e}"),
+        }
+    }
+}

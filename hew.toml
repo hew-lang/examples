@@ -1,0 +1,14 @@
+# Application dependencies resolve to these source members. Bootstrap copies
+# the selected ecosystem checkout beneath this root without modifying it.
+[workspace]
+members = [
+    ".hew/ecosystem/db/sql",
+    ".hew/ecosystem/db/sqlite",
+    ".hew/ecosystem/db/postgres",
+    ".hew/ecosystem/image/magick",
+    ".hew/ecosystem/math/stats",
+    ".hew/ecosystem/template",
+    ".hew/ecosystem/net/http",
+    "applications",
+    "apps/job_service",
+]

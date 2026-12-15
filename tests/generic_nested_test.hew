@@ -1,0 +1,37 @@
+// generic_nested_test.hew — Tests for language/generic_nested.hew, imported
+// directly.
+//
+// Run: hew test tests/generic_nested_test.hew
+import "../language/generic_nested.hew";
+
+#[test]
+fn swap_exchanges_the_type_arguments_too() {
+    let swapped = swap(Pair { first: "answer", second: 42 });
+    assert(swapped.first == 42);
+    assert(swapped.second == "answer");
+}
+
+#[test]
+fn a_stack_pops_the_last_item_pushed() {
+    var stack: Stack<Pair<string, i64>> = Stack.new();
+    stack.push(Pair { first: "ada", second: 90 });
+    stack.push(Pair { first: "grace", second: 95 });
+    assert(stack.len() == 2);
+    assert(stack.pop() == .Some(Pair { first: "grace", second: 95 }));
+    assert(stack.pop() == .Some(Pair { first: "ada", second: 90 }));
+    assert(stack.pop().is_none());
+}
+
+#[test]
+fn describe_all_uses_each_types_impl() {
+    assert(describe_all([7]) == ["the number 7"]);
+    assert(describe_all(["hew"]) == ["the word 'hew'"]);
+}
+
+#[test]
+fn top_two_ranks_and_tolerates_short_input() {
+    assert(top_two([4, 9, 2, 7]) == [9, 7]);
+    assert(top_two(["fig"]) == ["fig"]);
+    let none: Vec<i64> = [];
+    assert(top_two(none).is_empty());
+}

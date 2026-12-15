@@ -1,0 +1,98 @@
+// debounce.hew — Collapse a burst of events into one, with a cancellable timer
+//
+// A search box should not query on every keystroke. Debouncing waits until
+// the input has been quiet for a while and then acts once, on the latest text.
+//
+// The SearchBox actor arms a one-shot timer with `mailbox(self, after: d)`:
+// a message to itself that the runtime delivers once `d` has passed. The call
+// returns a `Timer`. Each keystroke cancels the pending timer and arms a new
+// one, so only a pause of the full quiet period lets `settle` run. The timer
+// message waits in the mailbox like any other, so it never runs at the same
+// time as a keystroke handler. A timer that fired while a keystroke was still
+// queued is already in the mailbox and cannot be cancelled, so each timer
+// carries the arming it belongs to and `settle` ignores a stale one.
+//
+// Stopping an actor cancels its pending timers. `#[on(stop)]` sends whatever
+// draft is still waiting, so closing the box loses no input.
+//
+// Keystrokes arrive 10ms apart and the quiet period is 100ms, so the output
+// is the same on every run.
+//
+// Hew features: one-shot timers via `mailbox(self, after: d)`, `Timer.cancel`,
+// `Option.take`, `#[on(stop)]`, `stop`/`stopped`.
+//
+// Run: hew run actors/debounce.hew
+//
+// Output: each burst of typing, the search it settles into, then the totals.
+//
+// Tests: hew test tests/debounce_test.hew
+
+pub actor SearchBox {
+    let quiet: duration;
+    var draft: string = "";
+    var timer: Option<Timer> = .None;
+    var armed: i64 = 0;
+    var keystrokes: i64 = 0;
+    var searches: i64 = 0;
+
+    // Each keystroke replaces the draft and restarts the quiet period.
+    receive fn typed(text: string) {
+        draft = text;
+        keystrokes += 1;
+        if let .Some(pending) = timer.take() {
+            pending.cancel();
+        }
+        armed += 1;
+        timer = .Some(mailbox(self, after: quiet).settle(armed));
+    }
+
+    // Delivered after `quiet` passes. A timer from an earlier arming that
+    // fired behind a keystroke is stale: a newer timer now owns the draft.
+    receive fn settle(arming: i64) {
+        if arming != armed {
+            return;
+        }
+        timer = .None;
+        search("after a pause");
+    }
+
+    receive fn searches() -> i64 {
+        searches
+    }
+
+    #[on(stop)]
+    fn close() {
+        if let .Some(pending) = timer.take() {
+            pending.cancel();
+            search("on close");
+        }
+        println(f"closed: {keystrokes} keystrokes, {searches} searches");
+    }
+
+    fn search(reason: string) {
+        println(f"  search \"{draft}\" ({reason})");
+        searches += 1;
+    }
+}
+
+// Types `text` after `before` one character at a time, as a person would.
+fn type_out(box: SearchBox, before: string, text: string) {
+    for end in 1..=text.len() {
+        box.typed(f"{before}{text[0..end]}").expect("search box is running");
+        sleep(10ms);
+    }
+}
+
+fn main() {
+    let box = spawn SearchBox { quiet: 100ms };
+    println("type \"hello\", then pause");
+    type_out(box, "", "hello");
+    sleep(300ms);
+    println("type \" world\", then pause");
+    type_out(box, "hello", " world");
+    sleep(300ms);
+    println("type \"!\" and close the box at once");
+    type_out(box, "hello world", "!");
+    stop(box);
+    stopped(box);
+}

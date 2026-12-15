@@ -1,0 +1,164 @@
+// backpressure.hew — Bounded mailboxes and what happens when they are full
+//
+// An actor with no `mailbox` clause has an unbounded queue. `mailbox N` bounds
+// it, and an overflow policy says what a full queue does with a one-way
+// submission:
+//
+//   mailbox N                       the sender waits for room
+//   mailbox N overflow fail         the submission is refused
+//   mailbox N overflow coalesce(k)  it replaces a queued message with the same
+//     fallback drop_new             key `k`; with no such message it is dropped
+//
+// The sender picks the view it calls through:
+//
+//   actor.m(..)                     completion call: waits for room, then the reply
+//   mailbox(actor).m(..)            one-way submission: `Ok(Delivery)` once queued
+//                                   (`Accepted` or `Discarded`)
+//   policy(actor, on_full: .Reject).m(..)
+//                                   completion call that refuses instead of waiting
+//
+// A refusal is `Err(ActorError.Rejected(failure))`: `failure.reason` says why,
+// and `failure.message` still owns the unsent request, so `.retry()` can submit
+// it again later. Completion calls are never discarded or evicted.
+//
+// To fill a mailbox on purpose, each demo first parks its actor inside `hold`
+// and waits until the actor reports that it has entered, so the queue contents
+// never depend on scheduler timing.
+//
+// Hew features: `mailbox N overflow ..` declarations, `mailbox(actor)`
+// one-way views, `policy(actor, on_full: .Reject)`, `ActorError.Rejected`,
+// `retry()`, `stream.pipe` as a handshake.
+//
+// Run: hew run actors/backpressure.hew
+//
+// Output: each submission's delivery or refusal, the queue after release, and
+// the retried jobs; then the coalesced readings.
+//
+// Tests: hew test tests/backpressure_test.hew
+import std.stream;
+
+// Parks the calling actor: reports that it has entered, then waits for `main`
+// to release it.
+fn park(entered: stream.Sink<bool>, release: stream.Stream<bool>) {
+    entered.send(true).expect("the holder is waiting for the actor to enter");
+    let _ = release.recv();
+}
+
+// ── Refuse when full, retry later ────────────────────────────────────────
+pub actor Printer {
+    mailbox 2 overflow fail;
+    var printed: Vec<i64> = [];
+
+    receive fn hold(entered: stream.Sink<bool>, release: stream.Stream<bool>) {
+        park(entered, release);
+    }
+
+    receive fn print(job: i64) {
+        printed.push(job);
+    }
+
+    receive fn printed() -> Vec<i64> {
+        printed
+    }
+}
+
+// Parks `printer` inside `hold` and returns the sink that releases it.
+pub fn hold_printer(printer: Printer) -> stream.Sink<bool> {
+    let (entered, entered_rx) = stream.pipe<bool>(1).expect("create pipe");
+    let (release, release_rx) = stream.pipe<bool>(1).expect("create pipe");
+    mailbox(printer).hold(entered, release_rx).expect("hold is queued");
+    let _ = entered_rx.recv();
+    release
+}
+
+fn refuse_when_full() {
+    println("mailbox 2 overflow fail:");
+    let printer = spawn Printer;
+    let release = hold_printer(printer);
+    let jobs = mailbox(printer);
+    // The actor is busy and its queue holds two: later jobs are refused, and
+    // each refusal keeps its request for a retry.
+    var refused = [];
+    for job in 1..=4 {
+        match jobs.print(job) {
+            .Ok(delivery) => println(f"  job {job}: {delivery}"),
+            .Err(.Rejected(failure)) => {
+                println(f"  job {job}: refused ({failure.reason})");
+                refused.push((job, failure));
+            }
+            .Err(other) => println(f"  job {job}: {other}"),
+        }
+    }
+    // A completion call through a rejecting policy refuses too.
+    match policy(printer, on_full: .Reject).printed() {
+        .Ok(done) => println(f"  printed so far: {done:?}"),
+        .Err(.Rejected(failure)) => println(f"  query: refused ({failure.reason})"),
+        .Err(other) => println(f"  query: {other}"),
+    }
+    release.send(true).expect("printer is holding");
+    // A bare call waits for room and then for its reply. It queues behind the
+    // accepted jobs, so when it returns they have run and the queue is empty.
+    let drained = printer.printed().expect("printer is running");
+    println(f"  after release: {drained:?}");
+    for (job, failure) in refused {
+        match failure.message.retry() {
+            .Ok(delivery) => println(f"  job {job} retried: {delivery}"),
+            .Err(error) => println(f"  job {job} retry failed: {error}"),
+        }
+    }
+    let printed = printer.printed().expect("printer is running");
+    println(f"  after retries: {printed:?}");
+}
+
+// ── Replace queued readings with newer ones ──────────────────────────────
+pub actor Gauge {
+    mailbox 2 overflow coalesce(sensor) fallback drop_new;
+    var applied: Vec<string> = [];
+
+    receive fn hold(entered: stream.Sink<bool>, release: stream.Stream<bool>) {
+        park(entered, release);
+    }
+
+    receive fn update(sensor: string, value: i64) {
+        applied.push(f"{sensor}={value}");
+    }
+
+    receive fn applied() -> Vec<string> {
+        applied
+    }
+}
+
+// Parks `gauge` inside `hold` and returns the sink that releases it.
+pub fn hold_gauge(gauge: Gauge) -> stream.Sink<bool> {
+    let (entered, entered_rx) = stream.pipe<bool>(1).expect("create pipe");
+    let (release, release_rx) = stream.pipe<bool>(1).expect("create pipe");
+    mailbox(gauge).hold(entered, release_rx).expect("hold is queued");
+    let _ = entered_rx.recv();
+    release
+}
+
+fn coalesce_updates() {
+    println("mailbox 2 overflow coalesce(sensor) fallback drop_new:");
+    let gauge = spawn Gauge;
+    let release = hold_gauge(gauge);
+    let updates = mailbox(gauge);
+    // Coalescing acts only on a full queue. The first two readings fill it;
+    // after that each arrival replaces the queued reading for its sensor, and
+    // one with no queued twin falls back to `drop_new`.
+    let burst = [("temp", 20), ("wind", 5), ("temp", 21), ("wind", 7), ("rain", 1), ("temp", 22)];
+    for (sensor, value) in burst {
+        match updates.update(sensor, value) {
+            .Ok(delivery) => println(f"  {sensor}={value}: {delivery}"),
+            .Err(error) => println(f"  {sensor}={value}: {error}"),
+        }
+    }
+    release.send(true).expect("gauge is holding");
+    let applied = gauge.applied().expect("gauge is running");
+    println(f"  applied: {applied:?}");
+}
+
+fn main() {
+    refuse_when_full();
+    println("");
+    coalesce_updates();
+}

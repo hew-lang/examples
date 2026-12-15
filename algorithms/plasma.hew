@@ -1,0 +1,59 @@
+// plasma.hew — The demoscene plasma effect, rendered as a PPM (P3) image
+//
+// Five overlapping sine and cosine waves give each pixel a value in
+// [-1, 1]; three more waves of different frequencies turn that value into
+// red, green and blue.
+//
+// Hew features: `std.math`, float-to-integer `as` conversion, and a
+//   `Display` impl for a colour record.
+// Run: hew run algorithms/plasma.hew > plasma.ppm
+// Output: a 320x240 plain PPM image on standard output.
+
+import std.math;
+
+const WIDTH: i64 = 320;
+
+const HEIGHT: i64 = 240;
+
+type Rgb {
+    red: i64;
+    green: i64;
+    blue: i64;
+}
+
+impl Display for Rgb {
+    fn fmt(self) -> string {
+        f"{self.red} {self.green} {self.blue}"
+    }
+}
+
+// The field value at (x, y), in [-1, 1].
+fn field(x: f64, y: f64) -> f64 {
+    let v1 = math.sin(x * 0.0625);
+    let v2 = math.sin(y * 0.125);
+    let v3 = math.cos((x + y) * 0.0625);
+    let v4 = math.sin(math.hypot(x, y) * 0.1);
+    let v5 = math.cos(x * 0.05 - y * 0.08);
+    (v1 + v2 + v3 + v4 + v5) / 5.0
+}
+
+// Map a field value to a channel in 0..=255 with a wave of the given
+// frequency and phase.
+fn channel(value: f64, frequency: f64, phase: f64) -> i64 {
+    ((math.sin(frequency * math.pi() * value + phase) * 0.5 + 0.5) * 255.0) as i64
+}
+
+fn colour(value: f64) -> Rgb {
+    Rgb { red: channel(value, 3.0, 0.0), green: channel(value, 5.0, 1.0), blue: channel(value, 7.0, 2.0) }
+}
+
+fn main() {
+    println("P3");
+    println(f"{WIDTH} {HEIGHT}");
+    println("255");
+    for py in 0..HEIGHT {
+        for px in 0..WIDTH {
+            println(f"{colour(field(px as f64, py as f64))}");
+        }
+    }
+}

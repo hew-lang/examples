@@ -1,0 +1,26 @@
+// closures_test.hew — Tests for language/closures.hew, imported directly.
+//
+// Run: hew test tests/closures_test.hew
+import "../language/closures.hew";
+
+#[test]
+fn factories_return_independent_closures() {
+    let add2 = make_adder(2);
+    let add10 = make_adder(10);
+    assert(add2(1) == 3);
+    assert(add10(1) == 11);
+}
+
+#[test]
+fn apply_twice_feeds_the_result_back_in() {
+    assert(apply_twice(make_adder(3), 1) == 7);
+    assert(apply_twice(|x| x * x, 3) == 81);
+}
+
+#[test]
+fn compose_runs_the_first_closure_first() {
+    let add_then_square = compose(make_adder(5), |x| x * x);
+    let square_then_add = compose(|x| x * x, make_adder(5));
+    assert(add_then_square(2) == 49);
+    assert(square_then_add(2) == 9);
+}

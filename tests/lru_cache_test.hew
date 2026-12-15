@@ -1,0 +1,51 @@
+// lru_cache_test.hew — Tests for data-structures/lru_cache.hew
+//
+// Each test owns its cache and never stops it, so every call is answered:
+// `.expect` marks that assumption.
+//
+// Run: hew test tests/lru_cache_test.hew
+
+import "../data-structures/lru_cache.hew";
+
+#[test]
+fn lru_evicts_least_recently_used() {
+    let cache = spawn LruCache<string, i64> { capacity: 2 };
+    assert(cache.put("a", 1).expect("cache is running") == .None);
+    assert(cache.put("b", 2).expect("cache is running") == .None);
+    assert(cache.get("a").expect("cache is running") == .Some(1));
+    assert(cache.put("c", 3).expect("cache is running") == .Some("b"));
+    assert(cache.get("b").expect("cache is running").is_none());
+    assert(cache.keys_by_recency().expect("cache is running") == ["c", "a"]);
+}
+
+#[test]
+fn lru_update_refreshes_without_evicting() {
+    let cache = spawn LruCache<i64, string> { capacity: 2 };
+    let _ = cache.put(1, "one").expect("cache is running");
+    let _ = cache.put(2, "two").expect("cache is running");
+    assert(cache.put(1, "uno").expect("cache is running") == .None);
+    assert(cache.len().expect("cache is running") == 2);
+    assert(cache.get(1).expect("cache is running") == .Some("uno"));
+    assert(cache.keys_by_recency().expect("cache is running") == [1, 2]);
+}
+
+#[test]
+fn lru_counts_hits_misses_and_evictions() {
+    let cache = spawn LruCache<string, string> { capacity: 1 };
+    let _ = cache.get("x").expect("cache is running");
+    let _ = cache.put("x", "1").expect("cache is running");
+    let _ = cache.get("x").expect("cache is running");
+    let _ = cache.put("y", "2").expect("cache is running");
+    let stats = cache.stats().expect("cache is running");
+    assert(stats.hits == 1);
+    assert(stats.misses == 1);
+    assert(stats.evictions == 1);
+}
+
+#[test]
+fn lru_of_capacity_zero_keeps_nothing() {
+    let cache = spawn LruCache<string, i64> { capacity: 0 };
+    assert(cache.put("a", 1).expect("cache is running") == .Some("a"));
+    assert(cache.len().expect("cache is running") == 0);
+    assert(cache.stats().expect("cache is running").evictions == 1);
+}

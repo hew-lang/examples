@@ -1,0 +1,296 @@
+// blog_cms.hew — a small blog with an admin panel: SQLite, HTTP and HTML
+//
+// The database connection and the HTTP server are actors from the Hew
+// ecosystem (`hew.db.sqlite`, `hew.net.http`). `main` spawns both, then serves
+// one request at a time: each request becomes a `Route`, each route runs a
+// query, and the result becomes a `Reply` that is sent back as an HTML page or
+// a redirect.
+//
+// Hew features on show:
+//   - a routing `enum` built by matching on the method and path segments
+//   - `From` impls that fold the two actors' `ActorError`s into one `AppError`,
+//     so a handler is a run of `?`
+//   - SQL values bound as `Param`s and user text escaped with
+//     `template.escape`, never spliced into the statement or the page
+//   - `handle` turning a failed request into a 400 or 500 page while the
+//     server carries on
+//
+// Routes:
+//   GET  /                    list posts
+//   GET  /posts/{id}          view a post
+//   GET  /admin               admin panel
+//   POST /admin/new           create a post (form fields: title, body, author)
+//   POST /admin/{id}/delete   delete a post
+//
+// Build and run with the application workspace, then browse to
+// http://localhost:9832/ (test_blog_cms.sh exercises every route):
+//   make build/applications/blog_cms
+//   ./build/applications/blog_cms
+import hew.db.sqlite;
+
+import hew.db.sql.{CellValue, Param, Row};
+
+import hew.net.http;
+
+import hew.template;
+
+import std.encoding.utf8;
+
+import std.string;
+
+const PORT: i64 = 9832;
+
+const SCHEMA: string = "CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, body TEXT NOT NULL, author TEXT NOT NULL, created_at TEXT NOT NULL)";
+
+const POST_COLUMNS: string = "id, title, body, author, created_at";
+
+// ── Errors ──────────────────────────────────────────────────────────────
+enum AppError {
+    Database(string);
+    Http(string);
+    MissingField(string);
+    BadForm(string);
+    NoReply;
+}
+
+impl Display for AppError {
+    fn fmt(self) -> string {
+        match self {
+            .Database(message) => f"SQLite: {message}",
+            .Http(message) => f"HTTP: {message}",
+            .MissingField(name) => f"the form field `{name}` is missing or empty",
+            .BadForm(why) => f"the form could not be decoded: {why}",
+            .NoReply => "an actor stopped before replying",
+        }
+    }
+}
+
+impl Error for AppError {}
+
+impl From<ActorError<sqlite.SqliteError>> for AppError {
+    fn from(value: ActorError<sqlite.SqliteError>) -> AppError {
+        match value {
+            ActorError.Failed(error) => AppError.Database(sqlite.error_message(error)),
+            _ => AppError.NoReply,
+        }
+    }
+}
+
+impl From<ActorError<http.HttpError>> for AppError {
+    fn from(value: ActorError<http.HttpError>) -> AppError {
+        match value {
+            ActorError.Failed(error) => AppError.Http(http.error_message(error)),
+            _ => AppError.NoReply,
+        }
+    }
+}
+
+// ── Routing ─────────────────────────────────────────────────────────────
+enum Route {
+    Home;
+    Admin;
+    Create;
+    ShowPost(i64);
+    DeletePost(i64);
+    NotFound;
+}
+
+fn post_id(text: string) -> Option<i64> {
+    text.to_int().ok()
+}
+
+fn route(method: string, path: string) -> Route {
+    let parts = path.split("/").filter(|s| !s.is_empty());
+    let part = |i: i64| parts.get(i) ?? "";
+    match (method, parts.len(), part(0), part(1), part(2)) {
+        ("GET", 0, _, _, _) => .Home,
+        ("GET", 1, "admin", _, _) => .Admin,
+        ("POST", 2, "admin", "new", _) => .Create,
+        ("GET", 2, "posts", id, _) => post_id(id).map(|n| Route.ShowPost(n)) ?? .NotFound,
+        ("POST", 3, "admin", id, "delete") => post_id(id).map(|n| Route.DeletePost(n)) ?? .NotFound,
+        _ => .NotFound,
+    }
+}
+
+// ── Posts ───────────────────────────────────────────────────────────────
+type Post {
+    id: string;
+    title: string;
+    body: string;
+    author: string;
+    created_at: string;
+}
+
+type NewPost {
+    title: string;
+    body: string;
+    author: string;
+}
+
+// SQLite hands back every cell as text bytes, or NULL.
+fn cell_text(value: CellValue) -> string {
+    match value {
+        .Text(raw) => utf8.decode_lossy(raw),
+        .Null => "",
+    }
+}
+
+fn to_post(row: Row) -> Post {
+    let cells = row.values.map(|cell| cell_text(cell));
+    Post { id: cells[0], title: cells[1], body: cells[2], author: cells[3], created_at: cells[4] }
+}
+
+fn all_posts(db: sqlite.Db) -> Vec<Post> fails AppError {
+    let result = db.query(f"SELECT {POST_COLUMNS} FROM posts ORDER BY id DESC")?;
+    result.rows.map(|row| to_post(row))
+}
+
+fn find_post(db: sqlite.Db, id: i64) -> Option<Post> fails AppError {
+    let result = db.query_params(f"SELECT {POST_COLUMNS} FROM posts WHERE id = ?", [Param.Int(id)])?;
+    result.rows.get(0).map(|row| to_post(row))
+}
+
+fn insert_post(db: sqlite.Db, post: NewPost) fails AppError {
+    db.execute_params("INSERT INTO posts (title, body, author, created_at) VALUES (?, ?, ?, datetime('now'))", [Param.Text(post.title), Param.Text(post.body), Param.Text(post.author)])?;
+}
+
+fn delete_post(db: sqlite.Db, id: i64) fails AppError {
+    db.execute_params("DELETE FROM posts WHERE id = ?", [Param.Int(id)])?;
+}
+
+fn form_field(server: http.Server, body: string, name: string) -> string fails AppError {
+    let value = match server.form_value(body, name) {
+        .Ok(text) => text.trim(),
+        .Err(.Failed(.MissingFormField(_))) => "",
+        .Err(.Failed(.Decode(why))) => return error .BadForm(why),
+        .Err(other) => return error AppError.from(other),
+    };
+    if value.is_empty() {
+        return error .MissingField(name);
+    }
+    value
+}
+
+fn read_form(server: http.Server, body: string) -> NewPost fails AppError {
+    NewPost { title: form_field(server, body, "title")?, body: form_field(server, body, "body")?, author: form_field(server, body, "author")? }
+}
+
+// ── Pages ───────────────────────────────────────────────────────────────
+const STYLE: string = "<style>body{font-family:sans-serif;max-width:720px;margin:2rem auto;padding:0 1rem}h1{border-bottom:1px solid #ddd;padding-bottom:.5rem}a{color:#0066cc}.post{margin:1.5rem 0;border-bottom:1px solid #eee;padding-bottom:1rem}.meta{color:#666;font-size:.9em}input,textarea{width:100%;box-sizing:border-box;margin:.3rem 0 .8rem;padding:.4rem}textarea{height:8rem}button{padding:.4rem 1rem}nav{margin-bottom:1.5rem}</style>";
+
+const NEW_POST_FORM: string = "<h2>New post</h2><form method=\"post\" action=\"/admin/new\"><label>Title<br><input name=\"title\" required></label><br><label>Author<br><input name=\"author\" required></label><br><label>Body<br><textarea name=\"body\" required></textarea></label><br><button type=\"submit\">Publish</button></form>";
+
+fn layout(title: string, content: string) -> string {
+    f"<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{title}</title>{STYLE}</head><body><nav><a href=\"/\">Home</a> | <a href=\"/admin\">Admin</a></nav>{content}</body></html>"
+}
+
+fn post_summary(post: Post) -> string {
+    f"<div class=\"post\"><h2><a href=\"/posts/{post.id}\">{template.escape(post.title)}</a></h2><p class=\"meta\">by {template.escape(post.author)} on {post.created_at}</p></div>\n"
+}
+
+fn list_page(posts: Vec<Post>) -> string {
+    if posts.is_empty() {
+        return layout("Blog", "<h1>Posts</h1><p>No posts yet. <a href=\"/admin\">Write one.</a></p>");
+    }
+    layout("Blog", f"<h1>Posts</h1>{posts.map(|p| post_summary(p)).join("")}")
+}
+
+fn post_page(post: Post) -> string {
+    let title = template.escape(post.title);
+    layout(title, f"<h1>{title}</h1><p class=\"meta\">by {template.escape(post.author)} on {post.created_at}</p><p>{template.escape(post.body)}</p><p><a href=\"/\">Back</a></p>")
+}
+
+fn admin_item(post: Post) -> string {
+    f"<li>{template.escape(post.title)} - <a href=\"/posts/{post.id}\">view</a> <form style=\"display:inline\" method=\"post\" action=\"/admin/{post.id}/delete\"><button>delete</button></form></li>\n"
+}
+
+fn admin_page(posts: Vec<Post>) -> string {
+    layout("Admin", f"<h1>Admin</h1><ul>{posts.map(|p| admin_item(p)).join("")}</ul>{NEW_POST_FORM}")
+}
+
+// ── Request handling ────────────────────────────────────────────────────
+// What to send back for one request.
+enum Reply {
+    Page { status: i64; html: string; }
+    Redirect(string);
+}
+
+fn error_page(status: i64, title: string, message: string) -> Reply {
+    .Page { status, html: layout(title, f"<h1>{template.escape(message)}</h1>") }
+}
+
+fn dispatch(db: sqlite.Db, server: http.Server, req: http.Request) -> Reply fails AppError {
+    match route(req.method(), req.path()) {
+        .Home => .Page { status: 200, html: list_page(all_posts(db)?) },
+        .Admin => .Page { status: 200, html: admin_page(all_posts(db)?) },
+        .Create => {
+            insert_post(db, read_form(server, req.body())?)?;
+            .Redirect("/admin")
+        }
+        .ShowPost(id) => match find_post(db, id)? {
+            .Some(post) => .Page { status: 200, html: post_page(post) },
+            .None => error_page(404, "Not Found", "Post not found."),
+        }
+        .DeletePost(id) => {
+            delete_post(db, id)?;
+            .Redirect("/admin")
+        }
+        .NotFound => error_page(404, "Not Found", "Not found."),
+    }
+}
+
+fn failure_reply(e: AppError) -> Reply {
+    match e {
+        .MissingField(_) | .BadForm(_) => error_page(400, "Bad request", f"{e}"),
+        _ => error_page(500, "Server error", "The server could not complete the request."),
+    }
+}
+
+fn send(server: http.Server, reply: Reply) fails AppError {
+    match reply {
+        .Page { status, html } => {
+            server.respond_html(status, html)?;
+        }
+        .Redirect(location) => {
+            server.redirect(location)?;
+        }
+    }
+}
+
+fn serve(db: sqlite.Db, server: http.Server, req: http.Request) {
+    let reply = dispatch(db, server, req) handle e {
+        println(f"warning: {e}");
+        failure_reply(e)
+    };
+    send(server, reply) handle e {
+        println(f"warning: the response was not sent ({e})");
+    };
+}
+
+// `accept_one` waits up to 250ms; an idle listener reports `Accept`, and a
+// client that sends a broken request reports `Read` or `Parse`. Anything
+// else (the address is taken, the actor died) ends the server.
+fn serve_forever(db: sqlite.Db, server: http.Server) fails AppError {
+    loop {
+        match server.accept_one() {
+            .Ok(req) => serve(db, server, req),
+            .Err(.Failed(.Accept(_))) => {}
+            .Err(.Failed(.Read(_))) => {}
+            .Err(.Failed(.Parse(_))) => {}
+            .Err(e) => return error AppError.from(e),
+        }
+    }
+}
+
+fn main() fails AppError {
+    let db = spawn sqlite.Db { path: "blog.db" };
+    db.execute(SCHEMA)?;
+    let server = spawn http.Server { addr: f"0.0.0.0:{PORT}" };
+    println(f"Blog CMS listening on http://localhost:{PORT}");
+    let outcome = serve_forever(db, server);
+    stop(server);
+    stopped(server);
+    stop(db);
+    stopped(db);
+    outcome?;
+}

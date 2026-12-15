@@ -1,0 +1,280 @@
+// autograd.hew — Scalar reverse-mode automatic differentiation
+//
+// The engine behind microgpt.hew. microgpt.py builds a graph of `Value`
+// objects and sorts it topologically before the backward pass. Here each
+// operation instead appends a node to a `Tape` (a Wengert list): the forward
+// value plus an `Op` naming its inputs. A node can only refer to nodes
+// recorded before it, so the tape is already in topological order and
+// `backward` is one reverse sweep applying the chain rule to each `Op`.
+//
+// A matrix is a `Vec<Vec<Value>>`, a Vec of rows; `linear` takes one dot
+// product per row, so a weight matrix is outputs x inputs.
+//
+// Hew features:
+//   - records, and an enum with payloads matched in the backward pass
+//   - `var self` methods that append to the tape and return a handle
+//   - `pub` items that microgpt.hew imports as a module
+//   - `let ... else` on the `Option` from `vec.max`, a repeat literal
+//     and range slices
+// Run:    hew run microgpt/autograd.hew
+// Output: d = (a + b) * c and its three partial derivatives
+// Tests:  hew test tests/microgpt_test.hew
+import std.math;
+
+import std.vec;
+
+// A handle to one scalar on a tape: the position of the node that computed it.
+pub type Value {
+    id: i64;
+}
+
+// How a node was computed. Constants (`Pow`'s exponent) are stored inline, not
+// as nodes, because nothing needs their gradient.
+enum Op {
+    Leaf;
+    Add(Value, Value);
+    Mul(Value, Value);
+    Pow(Value, f64);
+    Log(Value);
+    Exp(Value);
+    Relu(Value);
+}
+
+// One recorded operation: its forward value and how it was computed.
+type Node {
+    data: f64;
+    op: Op;
+}
+
+pub type Tape {
+    nodes: Vec<Node>;
+}
+
+impl Tape {
+    pub fn new() -> Tape {
+        Tape { nodes: [] }
+    }
+
+    // A tape whose first nodes are leaves holding `values`, in order. A leaf
+    // recorded at position `i` is always `Value { id: i }`, so handles to
+    // these leaves stay valid on every tape built from the same values.
+    pub fn with_leaves(values: Vec<f64>) -> Tape {
+        var tape = Tape.new();
+        for x in values {
+            tape.leaf(x);
+        }
+        tape
+    }
+
+    // The forward value of every node, in recording order.
+    pub fn all_values(self) -> Vec<f64> {
+        self.nodes.map(|node| node.data)
+    }
+
+    // The forward value of `v`.
+    pub fn data(self, v: Value) -> f64 {
+        self.nodes[v.id].data
+    }
+
+    // The forward values of `vs`, in order.
+    pub fn values(self, vs: Vec<Value>) -> Vec<f64> {
+        vs.map(|v| self.data(v))
+    }
+
+    fn record(var self, data: f64, op: Op) -> Value {
+        let v = Value { id: self.nodes.len() };
+        self.nodes.push(Node { data, op });
+        v
+    }
+
+    // The primitive operations: each knows its own local derivative, which
+    // `backward` applies.
+    pub fn leaf(var self, data: f64) -> Value {
+        self.record(data, .Leaf)
+    }
+    pub fn add(var self, a: Value, b: Value) -> Value {
+        self.record(self.data(a) + self.data(b), .Add(a, b))
+    }
+    pub fn mul(var self, a: Value, b: Value) -> Value {
+        self.record(self.data(a) * self.data(b), .Mul(a, b))
+    }
+
+    // a ** c for a constant exponent c.
+    pub fn pow(var self, a: Value, c: f64) -> Value {
+        self.record(math.pow(self.data(a), c), .Pow(a, c))
+    }
+    pub fn log(var self, a: Value) -> Value {
+        self.record(math.log(self.data(a)), .Log(a))
+    }
+    pub fn exp(var self, a: Value) -> Value {
+        self.record(math.exp(self.data(a)), .Exp(a))
+    }
+    pub fn relu(var self, a: Value) -> Value {
+        self.record(math.max(0.0, self.data(a)), .Relu(a))
+    }
+
+    // The derived operations follow microgpt.py's definitions exactly (a
+    // constant becomes a leaf, `-a` is `a * -1`, `a / b` is `a * b ** -1`), so
+    // the arithmetic, and therefore the rounding, matches the reference.
+    pub fn scale(var self, a: Value, c: f64) -> Value {
+        let k = self.leaf(c);
+        self.mul(a, k)
+    }
+    pub fn add_const(var self, a: Value, c: f64) -> Value {
+        let k = self.leaf(c);
+        self.add(a, k)
+    }
+    pub fn neg(var self, a: Value) -> Value {
+        self.scale(a, -1.0)
+    }
+    pub fn div(var self, a: Value, b: Value) -> Value {
+        let inv = self.pow(b, -1.0);
+        self.mul(a, inv)
+    }
+
+    // Left-to-right sum, like Python's `sum`. Empty input sums to zero.
+    pub fn sum(var self, xs: Vec<Value>) -> Value {
+        let .Some(first) = xs.get(0) else {
+            return self.leaf(0.0);
+        };
+        var total = first;
+        for x in xs[1..] {
+            total = self.add(total, x);
+        }
+        total
+    }
+
+    // Vector and matrix operations, built from the primitives above.
+    pub fn leaves(var self, m: Vec<Vec<f64>>) -> Vec<Vec<Value>> {
+        var rows: Vec<Vec<Value>> = [];
+        for r in m {
+            var row: Vec<Value> = [];
+            for x in r {
+                row.push(self.leaf(x));
+            }
+            rows.push(row);
+        }
+        rows
+    }
+
+    // Element-wise a + b.
+    pub fn add_each(var self, a: Vec<Value>, b: Vec<Value>) -> Vec<Value> {
+        var out: Vec<Value> = [];
+        for i in 0..a.len() {
+            out.push(self.add(a[i], b[i]));
+        }
+        out
+    }
+    pub fn scale_each(var self, xs: Vec<Value>, c: f64) -> Vec<Value> {
+        var out: Vec<Value> = [];
+        for x in xs {
+            out.push(self.scale(x, c));
+        }
+        out
+    }
+    pub fn relu_each(var self, xs: Vec<Value>) -> Vec<Value> {
+        var out: Vec<Value> = [];
+        for x in xs {
+            out.push(self.relu(x));
+        }
+        out
+    }
+    pub fn dot(var self, a: Vec<Value>, b: Vec<Value>) -> Value {
+        var terms: Vec<Value> = [];
+        for i in 0..a.len() {
+            terms.push(self.mul(a[i], b[i]));
+        }
+        self.sum(terms)
+    }
+
+    // Matrix-vector product: one dot product per row of `w`.
+    pub fn linear(var self, x: Vec<Value>, w: Vec<Vec<Value>>) -> Vec<Value> {
+        var out: Vec<Value> = [];
+        for row in w {
+            out.push(self.dot(row, x));
+        }
+        out
+    }
+
+    // Numerically stable softmax: shifting by the largest logit keeps every
+    // exponent at or below zero without changing the result.
+    pub fn softmax(var self, logits: Vec<Value>) -> Vec<Value> {
+        let .Some(max) = vec.max(self.values(logits)) else {
+            return [];
+        };
+        var exps: Vec<Value> = [];
+        for v in logits {
+            let shifted = self.add_const(v, -max);
+            exps.push(self.exp(shifted));
+        }
+        let total = self.sum(exps);
+        var probs: Vec<Value> = [];
+        for e in exps {
+            probs.push(self.div(e, total));
+        }
+        probs
+    }
+
+    // Root-mean-square normalization: x / sqrt(mean(x^2) + 1e-5).
+    pub fn rmsnorm(var self, x: Vec<Value>) -> Vec<Value> {
+        let squares = self.dot(x, x);
+        let mean = self.scale(squares, 1.0 / x.len() as f64);
+        let factor = self.pow(self.add_const(mean, 1.0e-5), -0.5);
+        var out: Vec<Value> = [];
+        for xi in x {
+            out.push(self.mul(xi, factor));
+        }
+        out
+    }
+
+    // Gradients of `loss` with respect to every node, indexed by `Value.id`.
+    // Walking from the loss back to the first node visits each node after
+    // everything that uses it, so its gradient is complete when it is read.
+    pub fn backward(self, loss: Value) -> Vec<f64> {
+        var grad = [0.0; self.nodes.len()];
+        grad[loss.id] = 1.0;
+        for step in 0..=loss.id {
+            let i = loss.id - step;
+            let g = grad[i];
+            let node = self.nodes[i];
+            match node.op {
+                .Leaf => {}
+                .Add(a, b) => {
+                    grad[a.id] += g;
+                    grad[b.id] += g;
+                }
+                .Mul(a, b) => {
+                    grad[a.id] += self.data(b) * g;
+                    grad[b.id] += self.data(a) * g;
+                }
+                .Pow(a, c) => {
+                    grad[a.id] += c * math.pow(self.data(a), c - 1.0) * g;
+                }
+                .Log(a) => {
+                    grad[a.id] += 1.0 / self.data(a) * g;
+                }
+                .Exp(a) => {
+                    grad[a.id] += node.data * g;
+                }
+                .Relu(a) => {
+                    if self.data(a) > 0.0 {
+                        grad[a.id] += g;
+                    }
+                }
+            }
+        }
+        grad
+    }
+}
+
+fn main() {
+    var tape = Tape.new();
+    let a = tape.leaf(2.0);
+    let b = tape.leaf(3.0);
+    let c = tape.leaf(4.0);
+    let sum = tape.add(a, b);
+    let d = tape.mul(sum, c);
+    let grad = tape.backward(d);
+    println(f"d = (a + b) * c = {tape.data(d)} for a = 2, b = 3, c = 4");
+    println(f"dd/da = {grad[a.id]}, dd/db = {grad[b.id]}, dd/dc = {grad[c.id]}");
+}

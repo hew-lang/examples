@@ -1,0 +1,25 @@
+// prime_gaps_test.hew — Tests for algorithms/prime_gaps.hew
+//
+// Run: hew test tests/prime_gaps_test.hew
+
+import std.iter;
+
+import "../algorithms/prime_gaps.hew";
+
+#[test]
+fn prime_generator_starts_at_two() {
+    let first: Vec<i64> = iter.collect(iter.take(primes(), 8));
+    assert(first == [2, 3, 5, 7, 11, 13, 17, 19]);
+}
+
+#[test]
+fn gap_stream_pairs_neighbours() {
+    let widths: Vec<i64> = iter.collect(iter.map(iter.take(gaps(primes()), 5), |g: Gap| g.width()));
+    assert(widths == [1, 2, 2, 4, 2]);
+}
+
+#[test]
+fn record_gaps_follow_oeis_a005250() {
+    let widths: Vec<i64> = iter.collect(iter.map(iter.take(records(gaps(primes())), 8), |g: Gap| g.width()));
+    assert(widths == [1, 2, 4, 6, 8, 14, 18, 20]);
+}

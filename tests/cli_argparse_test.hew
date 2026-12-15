@@ -1,0 +1,38 @@
+// cli_argparse_test.hew — Tests for the `site` command line in
+// language/cli-argparse.hew.
+//
+// Run: hew test tests/cli_argparse_test.hew
+import "../language/cli-argparse.hew";
+
+#[test]
+fn build_collects_root_and_subcommand_options() {
+    let request = parse(["-v", "build", "--output=out", "-m", "release", "a.md", "b.md"]);
+    assert(request == .Ok(Request.Build { verbose: true, output: "out", mode: .Release, pages: ["a.md", "b.md"] }));
+}
+
+#[test]
+fn omitted_options_take_their_defaults() {
+    assert(parse(["serve"]) == .Ok(Request.Serve { verbose: false, port: 8000 }));
+    assert(parse(["build", "a.md"]) == .Ok(Request.Build { verbose: false, output: "public", mode: .Debug, pages: ["a.md"] }));
+}
+
+#[test]
+fn checks_beyond_the_schema_have_their_own_errors() {
+    assert(parse(["serve", "-p", "70000"]) == .Err(ArgError.PortOutOfRange(70000)));
+    assert(parse(["build"]) == .Err(ArgError.NoPages));
+}
+
+#[test]
+fn parser_errors_arrive_wrapped() {
+    assert(parse(["serve", "--port", "eighty"]) == .Err(ArgError.Cli(.InvalidValue("port", "eighty", "an integer"))));
+    assert(parse([]) == .Err(ArgError.Cli(.MissingCommand("site"))));
+    assert(parse(["deploy"]) == .Err(ArgError.Cli(.UnknownCommand("site", "deploy"))));
+}
+
+#[test]
+fn help_is_a_request_not_an_error() {
+    match parse(["serve", "--help"]) {
+        .Ok(.Help(text)) => assert(text.contains("--port")),
+        _ => panic("expected help"),
+    }
+}

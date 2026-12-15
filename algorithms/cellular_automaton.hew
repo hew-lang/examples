@@ -1,0 +1,50 @@
+// cellular_automaton.hew — Wolfram elementary cellular automaton (Rule 110)
+//
+// Each cell's next value depends on itself and its two neighbours. Those
+// three bits form a number from 0 to 7, and that bit of the rule number is
+// the new value. Rule 110 is Turing-complete and grows intricate,
+// non-repeating structure from a single live cell.
+//
+// Hew features: bit manipulation, `bool as i64`, a `Vec<bool>` built with a
+//   repeat literal, and `.get(i)` with `??` to treat cells past either edge
+//   as dead.
+// Run: hew run algorithms/cellular_automaton.hew
+// Tests: hew test tests/cellular_automaton_test.hew
+
+const WIDTH: i64 = 80;
+
+const GENERATIONS: i64 = 40;
+
+const RULE: i64 = 110;
+
+pub fn next_generation(cells: Vec<bool>, rule: i64) -> Vec<bool> {
+    var next = [false; cells.len()];
+    for i in 0..cells.len() {
+        let left = cells.get(i - 1) ?? false;
+        let right = cells.get(i + 1) ?? false;
+        let neighbourhood = (left as i64) << 2 | (cells[i] as i64) << 1 | right as i64;
+        next[i] = (rule >> neighbourhood & 1) == 1;
+    }
+    next
+}
+
+fn glyph(alive: bool) -> string {
+    match alive {
+        true => "#",
+        false => " ",
+    }
+}
+
+fn render(cells: Vec<bool>) -> string {
+    cells.map(|alive| glyph(alive)).join("")
+}
+
+fn main() {
+    // Start from a single live cell at the right-hand edge.
+    var cells = [false; WIDTH];
+    cells[WIDTH - 1] = true;
+    for _ in 0..GENERATIONS {
+        println(render(cells));
+        cells = next_generation(cells, RULE);
+    }
+}

@@ -1,0 +1,81 @@
+// json_parser_test.hew — Tests for applications/json_parser.hew, imported
+// directly
+//
+// Run: hew test tests/json_parser_test.hew
+import "../applications/json_parser.hew";
+
+// Parse and render, or describe the error, as one string to compare.
+fn pretty(text: string) -> string {
+    match parse(text) {
+        .Ok(value) => render(value, ""),
+        .Err(e) => f"error: {e}",
+    }
+}
+
+#[test]
+fn scalars() {
+    assert(pretty("null") == "null");
+    assert(pretty(" true ") == "true");
+    assert(pretty("-12") == "-12");
+    assert(pretty("2.5e2") == "250");
+    assert(pretty("\"hi\"") == "\"hi\"");
+}
+
+#[test]
+fn escapes_decode_to_characters() {
+    let parsed = parse("\"a\\tb \\u00e9 \\ud83d\\ude80 \\/\"").expect("the string parses");
+    match parsed {
+        .Str(s) => assert(s == "a\tb é 🚀 /"),
+        _ => assert(false, "expected a string"),
+    }
+}
+
+#[test]
+fn control_characters_keep_their_short_escapes() {
+    assert(pretty("\"\\b\\f\\n\\u0007\"") == "\"\\b\\f\\n\\u0007\"");
+}
+
+#[test]
+fn containers_keep_member_order() {
+    assert(pretty("{\"b\": 1, \"a\": [true, null]}") == "{\n  \"b\": 1,\n  \"a\": [\n    true,\n    null\n  ]\n}");
+    assert(pretty("[{}, []]") == "[\n  {},\n  []\n]");
+}
+
+#[test]
+fn printing_is_a_fixed_point() {
+    let doc = "{\"name\": \"Hew\", \"ratio\": -2.5e-3, \"tags\": [\"a\", \"b\\u0007\"], \"empty\": {}}";
+    let once = pretty(doc);
+    assert(pretty(once) == once);
+}
+
+#[test]
+fn counts_every_value() {
+    let root = parse("{\"a\": [1, 2, {\"b\": null}], \"c\": true}").expect("the document parses");
+    assert(count_values(root) == 7);
+}
+
+#[test]
+fn errors_carry_positions() {
+    assert(parse("").err() == .Some(JsonError.UnexpectedEnd));
+    assert(parse("{\"a\" 1}").err() == .Some(JsonError.Unexpected { found: '1', expected: "`:`", at: 5 }));
+    assert(parse("{key: 1}").err() == .Some(JsonError.Unexpected { found: 'k', expected: "a string key", at: 1 }));
+    assert(parse("[1] x").err() == .Some(JsonError.TrailingInput { at: 4 }));
+    assert(parse("\"tab\there\"").err() == .Some(JsonError.ControlChar { at: 4 }));
+}
+
+#[test]
+fn numbers_follow_the_json_grammar() {
+    for bad in ["01", "1.", "-", "1e", ".5", "+1"] {
+        assert(parse(bad).is_err(), bad);
+    }
+    for good in ["0", "-0", "0.5", "1e10", "1E+2", "-3.25e-1"] {
+        assert(parse(good).is_ok(), good);
+    }
+}
+
+#[test]
+fn bad_escapes_are_rejected() {
+    for bad in ["\"\\x\"", "\"\\ud83d\"", "\"\\ude80\"", "\"\\u12g4\""] {
+        assert(parse(bad).err() == .Some(JsonError.BadEscape { at: 1 }), bad);
+    }
+}

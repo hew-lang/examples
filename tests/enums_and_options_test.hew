@@ -1,0 +1,41 @@
+// enums_and_options_test.hew — Tests for language/enums-and-options.hew,
+// imported directly.
+//
+// Run: hew test tests/enums_and_options_test.hew
+import "../language/enums-and-options.hew";
+
+#[test]
+fn guards_refine_a_variant_before_the_catch_all_arm() {
+    assert(label(.Circle(12.0)) == "big circle");
+    assert(label(.Circle(2.0)) == "circle");
+    assert(label(.Rect { w: 3.0, h: 3.0 }) == "square");
+    assert(label(.Rect { w: 2.0, h: 5.0 }) == "rectangle");
+    assert(label(.Dot) == "dot");
+}
+
+#[test]
+fn area_reads_each_variants_payload() {
+    assert(area(.Dot) == 0.0);
+    assert(area(.Rect { w: 2.0, h: 5.0 }) == 10.0);
+}
+
+#[test]
+fn a_recursive_expression_evaluates_bottom_up() {
+    let expr = Expr.Add(.Num(2), .Mul(.Num(3), .Num(4)));
+    assert(eval(expr) == 14);
+}
+
+#[test]
+fn freshest_skips_stale_items() {
+    let items: Vec<Tagged<string>> = [.Stale("v1"), .Fresh("v2"), .Fresh("v3")];
+    assert(freshest(items) == .Some("v2"));
+    let stale: Vec<Tagged<string>> = [.Stale("v1")];
+    assert(freshest(stale).is_none());
+}
+
+#[test]
+fn question_mark_on_an_option_returns_none_early() {
+    assert(first_even_index([1, 3, 6, 8]) == .Some(2));
+    assert(first_even_squared([1, 3, 6, 8]) == .Some(36));
+    assert(first_even_squared([1, 3, 5]).is_none());
+}

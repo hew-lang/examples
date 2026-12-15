@@ -1,0 +1,69 @@
+// kv_store_test.hew — Tests for kv-store/kv-store.hew: request parsing, the
+// transaction machine and the store, without opening a socket.
+//
+// Run: hew test tests/kv_store_test.hew
+import "../kv-store/kv-store.hew";
+
+fn reply(text: string) -> Vec<TransactionOutput> {
+    [.Reply { text }]
+}
+
+#[test]
+fn parses_verbs_case_insensitively() {
+    assert(parse("ping") == .Ok(Command.Ping));
+    assert(parse("  Get  colour ") == .Ok(Command.Get { key: "colour" }));
+}
+
+#[test]
+fn set_keeps_spaces_in_the_value() {
+    assert(parse("SET greeting hello there") == .Ok(Command.Change(.Put { key: "greeting", value: "hello there" })));
+}
+
+#[test]
+fn rejects_malformed_commands() {
+    assert(parse("") == .Err(ParseError.Empty));
+    assert(parse("GET") == .Err(ParseError.Usage("GET key")));
+    assert(parse("DEL a b") == .Err(ParseError.Usage("DEL key")));
+    assert(parse("SET lonely") == .Err(ParseError.Usage("SET key value")));
+    assert(parse("FROB x") == .Err(ParseError.Unknown("FROB")));
+}
+
+#[test]
+fn transaction_queues_writes_until_commit() {
+    var tx: Transaction = .Direct;
+    let begin = tx.step(.Begin).expect("machine event settles within its transition limit");
+    let queued = tx.step(.Change { write: .Put { key: "k", value: "v" } }).expect("machine event settles within its transition limit");
+    let again = tx.step(.Begin).expect("machine event settles within its transition limit");
+    let removal = tx.step(.Change { write: .Remove { key: "k" } }).expect("machine event settles within its transition limit");
+    let commit = tx.step(.Commit).expect("machine event settles within its transition limit");
+    assert(begin.outputs == reply("+OK"));
+    assert(queued.outputs == reply("+QUEUED"));
+    assert(again.outputs == reply("-ERR already in a transaction"));
+    assert(removal.outputs == reply("+QUEUED"));
+    let queue: Vec<Write> = [.Put { key: "k", value: "v" }, .Remove { key: "k" }];
+    assert(commit.outputs == [TransactionOutput.ApplyAll { writes: queue }]);
+    assert(tx.state_name() == "Direct");
+}
+
+#[test]
+fn abort_discards_and_direct_writes_apply_at_once() {
+    var tx: Transaction = .Direct;
+    let _ = tx.step(.Begin).expect("machine event settles within its transition limit");
+    let _ = tx.step(.Change { write: .Remove { key: "k" } }).expect("machine event settles within its transition limit");
+    let abort = tx.step(.Abort).expect("machine event settles within its transition limit");
+    let direct = tx.step(.Change { write: .Remove { key: "k" } }).expect("machine event settles within its transition limit");
+    let stray = tx.step(.Commit).expect("machine event settles within its transition limit");
+    assert(abort.outputs == reply("+OK 1 discarded"));
+    assert(direct.outputs == [TransactionOutput.Apply { write: .Remove { key: "k" } }]);
+    assert(stray.outputs == reply("-ERR no transaction"));
+}
+
+#[test]
+fn store_counts_missing_keys_and_sorts_its_keys() {
+    let store = spawn Store;
+    let writes: Vec<Write> = [.Put { key: "b", value: "1" }, .Put { key: "a", value: "2" }, .Remove { key: "zz" }];
+    assert(store.apply(writes).expect("store is running") == 1);
+    assert(store.keys().expect("store is running") == ["a", "b"]);
+    stop(store);
+    stopped(store);
+}

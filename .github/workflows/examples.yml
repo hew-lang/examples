@@ -1,0 +1,49 @@
+name: Hew examples
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+env:
+  HEW_RELEASE: v0.13.1
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the README names the CI release
+        run: |
+          set -euo pipefail
+          if ! grep -qF "CI uses the Hew ${HEW_RELEASE#v} SDK." README.md; then
+            echo "::error file=README.md::README.md must say \"CI uses the Hew ${HEW_RELEASE#v} SDK.\" to match HEW_RELEASE"
+            exit 1
+          fi
+      # Workspace installation builds the packages' native crates.
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install the released Hew compiler
+        run: |
+          set -euo pipefail
+          archive="hew-$HEW_RELEASE-linux-x86_64.tar.gz"
+          cd "$RUNNER_TEMP"
+          release_url="https://github.com/hew-lang/hew/releases/download/$HEW_RELEASE"
+          curl --fail --location --retry 3 "$release_url/$archive" -o "$archive"
+          curl --fail --location --retry 3 "$release_url/hew-$HEW_RELEASE-checksums.txt" \
+            -o "hew-$HEW_RELEASE-checksums.txt"
+          sha256sum --check --ignore-missing "hew-$HEW_RELEASE-checksums.txt"
+          tar -xzf "$archive"
+          hew_bin="$RUNNER_TEMP/hew-$HEW_RELEASE-linux-x86_64/bin/hew"
+          test "$("$hew_bin" --version)" = "hew ${HEW_RELEASE#v}"
+          echo "HEW_BIN=$hew_bin" >> "$GITHUB_ENV"
+      - name: Prepare the locked application workspace
+        run: make packages
+      - name: Codegen-check every tracked example
+        run: scripts/check-all.sh
+      - name: Run Hew test suites and the bootstrap check
+        run: make test
+      - name: Exercise the durable job service
+        run: make test-job-service

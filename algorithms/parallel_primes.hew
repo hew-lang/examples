@@ -1,0 +1,109 @@
+// parallel_primes.hew — Segmented prime sieve, one segment per actor
+//
+// Counts the primes below two million. Every composite below N has a prime
+// factor no larger than sqrt(N), so `main` sieves those few "base" primes
+// once and hands them to every worker. Each actor owns one slice of the
+// range and sieves it independently. `count_segments` forks every request
+// before awaiting any, so the segments run side by side, and the replies come
+// back in segment order: the output is the same on every run.
+//
+// Hew features: actors with spawn-time fields, a record returned from a
+//   receive handler, `fork` and `await` over a Vec of tasks, and `.expect` on
+//   an actor reply.
+// Run: hew run algorithms/parallel_primes.hew
+// Output: the base prime count, each segment's prime count, then the total.
+// Tests: hew test tests/parallel_primes_test.hew
+
+import std.math;
+
+const LIMIT: i64 = 2000000;
+
+const WORKERS: i64 = 4;
+
+// Primes below `limit`, by the plain Sieve of Eratosthenes. Only used for
+// the small base primes.
+pub fn small_primes(limit: i64) -> Vec<i64> {
+    var is_prime = [true; limit];
+    var primes: Vec<i64> = [];
+    for n in 2..limit {
+        if is_prime[n] {
+            primes.push(n);
+            for multiple in (n * n .. limit).step_by(n) {
+                is_prime[multiple] = false;
+            }
+        }
+    }
+    primes
+}
+
+pub type SegmentCount {
+    low: i64; // inclusive
+    high: i64; // exclusive
+    primes: i64;
+}
+
+pub actor SegmentSieve {
+    let low: i64;
+    let high: i64;
+
+    // Count the primes in [low, high). `base` must hold every prime below
+    // sqrt(high).
+    receive fn count_primes(base: Vec<i64>) -> SegmentCount {
+        var is_prime = [true; high - low];
+        // 0 and 1 are not prime.
+        for n in low..math.min(high, 2) {
+            is_prime[n - low] = false;
+        }
+        for p in base {
+            if p * p >= high {
+                break;
+            }
+            // The first multiple of p in the segment, but never p itself.
+            let first = math.max(p * p, (low + p - 1) / p * p);
+            for multiple in (first..high).step_by(p) {
+                is_prime[multiple - low] = false;
+            }
+        }
+        var primes = 0;
+        for flag in is_prime {
+            if flag {
+                primes += 1;
+            }
+        }
+        SegmentCount { low, high, primes }
+    }
+}
+
+// Splits [0, limit) into at most `workers` segments of equal size (the last
+// may be shorter), gives each to its own sieve, forks every request before
+// awaiting any, and returns the counts in segment order. `limit` and `workers`
+// must be positive, and `base` must hold every prime below sqrt(limit).
+pub fn count_segments(limit: i64, workers: i64, base: Vec<i64>) -> Vec<SegmentCount> {
+    let size = (limit + workers - 1) / workers;
+    var sieves: Vec<SegmentSieve> = [];
+    for low in (0..limit).step_by(size) {
+        sieves.push(spawn SegmentSieve { low, high: math.min(low + size, limit) });
+    }
+    var requests = [fork sieves[0].count_primes(base)];
+    for i in 1..sieves.len() {
+        requests.push(fork sieves[i].count_primes(base));
+    }
+    var segments: Vec<SegmentCount> = [];
+    for reply in await requests {
+        segments.push(reply.expect("segment sieve is running"));
+    }
+    segments
+}
+
+fn main() {
+    println(f"=== Parallel segmented sieve: primes below {LIMIT} ===");
+    let base = small_primes(math.sqrt(LIMIT as f64) as i64 + 1);
+    println(f"{base.len()} base primes up to sqrt({LIMIT})");
+    var total = 0;
+    for segment in count_segments(LIMIT, WORKERS, base) {
+        println(f"  [{segment.low}, {segment.high}): {segment.primes} primes");
+        total += segment.primes;
+    }
+    println(f"Total: {total}");
+    assert(total == 148933, "pi(2,000,000) is 148933");
+}

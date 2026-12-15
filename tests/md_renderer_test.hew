@@ -1,0 +1,54 @@
+// md_renderer_test.hew — Tests for md-renderer/md-renderer.hew, imported
+// directly
+//
+// Run: hew test tests/md_renderer_test.hew
+import "../md-renderer/md-renderer.hew";
+
+#[test]
+fn inline_markup_nests_and_escapes() {
+    assert(inline("a **b *c* d** & `<x>` [l](u?a=1&b=\"2\")") == "a <strong>b <em>c</em> d</strong> &amp; <code>&lt;x&gt;</code> <a href=\"u?a=1&amp;b=&quot;2&quot;\">l</a>");
+}
+
+#[test]
+fn an_unclosed_marker_stays_literal() {
+    assert(inline("2 * 3 and `tick") == "2 * 3 and `tick");
+}
+
+#[test]
+fn a_label_without_a_url_is_not_a_link() {
+    assert(inline("see [docs]") == "see [docs]");
+    assert(inline("[docs](") == "[docs](");
+}
+
+#[test]
+fn heading_needs_a_space_and_at_most_six_hashes() {
+    assert(heading_level("## Title") == .Some(2));
+    assert(heading_level("###### Six") == .Some(6));
+    assert(heading_level("##Title").is_none());
+    assert(heading_level("####### x").is_none());
+}
+
+#[test]
+fn consecutive_lines_join_one_paragraph() {
+    assert(render_markdown("one\ntwo\n\nthree\n") == "<p>one two</p>\n<p>three</p>\n");
+}
+
+#[test]
+fn list_closes_before_a_paragraph() {
+    assert(render_markdown("- a\n- b\ntext\n") == "<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n<p>text</p>\n");
+}
+
+#[test]
+fn a_heading_or_rule_closes_the_open_block() {
+    assert(render_markdown("> quoted\n# Title\npara\n---\n") == "<blockquote>quoted</blockquote>\n<h1>Title</h1>\n<p>para</p>\n<hr>\n");
+}
+
+#[test]
+fn code_fence_keeps_markup_literal() {
+    assert(render_markdown("```hew\n# not a heading\n```\n") == "<pre><code class=\"language-hew\"># not a heading</code></pre>\n");
+}
+
+#[test]
+fn an_unclosed_fence_ends_with_the_document() {
+    assert(render_markdown("```\na < b") == "<pre><code>a &lt; b</code></pre>\n");
+}

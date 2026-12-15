@@ -1,0 +1,49 @@
+// base64_test.hew — Tests for applications/base64.hew, imported directly
+//
+// Run: hew test tests/base64_test.hew
+import std.encoding.base64 as std_base64;
+
+import "../applications/base64.hew";
+
+#[test]
+fn rfc_4648_vectors() {
+    let vectors = [
+        // RFC 4648 section 10.
+        ("", ""),
+        ("f", "Zg=="),
+        ("fo", "Zm8="),
+        ("foo", "Zm9v"),
+        ("foob", "Zm9vYg=="),
+        ("fooba", "Zm9vYmE="),
+        ("foobar", "Zm9vYmFy"),
+    ];
+    for (plain, encoded) in vectors {
+        assert(encode(plain.to_bytes()) == encoded);
+        assert(decode(encoded) == .Ok(plain.to_bytes()));
+    }
+}
+
+#[test]
+fn matches_the_standard_library() {
+    for text in ["Hello, World!", "héllo, wörld 🚀", "a\nb\tc"] {
+        assert(encode(text.to_bytes()) == std_base64.encode(text.to_bytes()));
+    }
+}
+
+#[test]
+fn every_byte_value_round_trips() {
+    var all = bytes.new();
+    for b in 0..256 {
+        all.push(b as u8);
+    }
+    assert(decode(encode(all)) == .Ok(all));
+}
+
+#[test]
+fn malformed_input_is_rejected() {
+    assert(decode("Zm9").err() == .Some(DecodeError.BadLength(3)));
+    assert(decode("Zm9v!A==").err() == .Some(DecodeError.BadChar { ch: '!', at: 4 }));
+    assert(decode("Zg=v").err() == .Some(DecodeError.BadPadding { at: 2 }));
+    assert(decode("Zg==Zg==").err() == .Some(DecodeError.BadPadding { at: 2 }));
+    assert(decode("=Zg=").err() == .Some(DecodeError.BadPadding { at: 0 }));
+}

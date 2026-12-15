@@ -1,0 +1,181 @@
+// ray-server.hew — A TCP render server backed by a supervised actor pool
+//
+// Serves the path tracer from tracer.hew over TCP. Each connection gets its own
+// `Session` actor; every session shares one `RenderPool`, so concurrent
+// requests take turns row by row. Rows are streamed back in order as soon as
+// each one is ready. `RENDER 400 225 10` returns exactly the image tracer.hew
+// prints.
+//
+// Protocol (one command per line):
+//   RENDER width height samples   PPM image (P3), then +DONE
+//   PING                          +PONG
+//   QUIT                          closes the connection
+// A bad request answers -ERR with the reason.
+//
+// Hew features:
+//   - importing another file's `pub` items: `import tracer.{...}`
+//   - `listener.incoming()`, `conn.split()` and `.lines()` for a line protocol
+//   - a request enum parsed by a `fails` function with its own error type
+//   - an actor per connection sharing one supervised worker pool, started
+//     with a one-way `mailbox(session)` send so the accept loop never waits
+//   - consuming a failing generator: each row is `Ok(pixels)` or the
+//     worker's `ActorError`, which becomes an -ERR reply
+// Run:
+//   hew run ray-tracer/ray-server.hew
+//   printf 'RENDER 200 112 5\nQUIT\n' | nc localhost 7879 > output.ppm
+// Output: a banner, then a line when each render starts and when it
+//         finishes; the client receives the PPM and then `+DONE`, which
+//         PPM readers such as ImageMagick ignore because it follows the
+//         last pixel
+// Tests:  hew test tests/ray_server_test.hew
+import std.net;
+
+import std.stream.{Sink, Stream};
+
+import std.string;
+
+import tracer.{Frame, RenderPool, render_rows};
+
+const PORT: i64 = 7879;
+
+const MAX_WIDTH: i64 = 1920;
+
+const MAX_HEIGHT: i64 = 1080;
+
+const MAX_SAMPLES: i64 = 500;
+
+// ── Protocol ──────────────────────────────────────────────────────────
+pub enum Request {
+    Render { width: i64; height: i64; samples: i64; }
+    Ping;
+    Quit;
+}
+
+pub enum RequestError {
+    Empty;
+    Unknown(string);
+    Usage;
+    NotANumber(string);
+    OutOfRange { name: string; min: i64; max: i64; }
+}
+
+impl Display for RequestError {
+    fn fmt(self) -> string {
+        match self {
+            .Empty => "empty command",
+            .Unknown(verb) => f"unknown command {verb}",
+            .Usage => "usage: RENDER width height samples",
+            .NotANumber(text) => f"{text} is not a number",
+            .OutOfRange { name, min, max } => f"{name} must be between {min} and {max}",
+        }
+    }
+}
+
+impl Error for RequestError {}
+
+fn number(name: string, text: string, min: i64, max: i64) -> i64 fails RequestError {
+    let value = text.to_int() handle _ {
+        return error .NotANumber(text);
+    };
+    if value < min || value > max {
+        return error .OutOfRange { name, min, max };
+    }
+    value
+}
+
+pub fn parse(line: string) -> Request fails RequestError {
+    let words = line.split(" ").filter(|word| !word.is_empty());
+    let verb = words.get(0) ?? "";
+    match verb.to_upper() {
+        "" => return error .Empty,
+        "PING" => Request.Ping,
+        "QUIT" => Request.Quit,
+        "RENDER" => {
+            if words.len() != 4 {
+                return error .Usage;
+            }
+            // Width and height start at 2: pixel positions divide by (size - 1).
+            Request.Render { width: number("width", words[1], 2, MAX_WIDTH)?, height: number("height", words[2], 2, MAX_HEIGHT)?, samples: number("samples", words[3], 1, MAX_SAMPLES)? }
+        }
+        _ => return error .Unknown(verb),
+    }
+}
+
+// ── Sessions ──────────────────────────────────────────────────────────
+// One per connection. It owns both halves of the socket and lives until the
+// client sends QUIT or hangs up.
+actor Session {
+    let pool: RenderPool;
+    let lines: Stream<string>;
+    let replies: Sink<bytes>;
+
+    receive fn run() {
+        while let .Some(line) = lines.recv() {
+            match parse(line) {
+                .Ok(.Render { width, height, samples }) => render(Frame.new(width, height, samples)),
+                .Ok(.Ping) => send("+PONG\n"),
+                .Ok(.Quit) => break,
+                .Err(error) => send(f"-ERR {error}\n"),
+            }
+        }
+        replies.finish();
+        stop(self);
+    }
+
+    fn render(frame: Frame) {
+        println(f"rendering {frame.width}x{frame.height} at {frame.samples} samples");
+        send(frame.header());
+        for row in render_rows(pool, frame) {
+            match row {
+                .Ok(pixels) => if replies.send(pixels.to_bytes()).is_err() {
+                    println("client went away; render abandoned");
+                    return;
+                }
+                .Err(error) => {
+                    send(f"-ERR render failed: {error}\n");
+                    return;
+                }
+            }
+        }
+        send("+DONE\n");
+        println("render complete");
+    }
+
+    fn send(text: string) {
+        // A client that has gone away just stops getting replies; the read
+        // loop then sees its end of input.
+        let _ = replies.send(text.to_bytes());
+    }
+}
+
+enum ServerError {
+    Listen { port: i64; cause: net.NetError; }
+}
+
+impl Display for ServerError {
+    fn fmt(self) -> string {
+        match self {
+            .Listen { port, cause } => f"cannot listen on port {port}: {cause}",
+        }
+    }
+}
+
+impl Error for ServerError {}
+
+// A failing `main` prints `error: ...` to stderr and exits with status 1.
+fn main() fails ServerError {
+    let listener = net.listen(f":{PORT}") handle cause {
+        return error .Listen { port: PORT, cause };
+    };
+    let pool = spawn RenderPool;
+    println(f"Ray server listening on port {PORT}");
+    for conn in listener.incoming() {
+        let (input, output) = conn.split();
+        let session = spawn Session { pool, lines: input.lines(), replies: output };
+        // Hand the session its work without waiting, so the next client can
+        // connect. A session that cannot start costs only its own client.
+        if let .Err(e) = mailbox(session).run() {
+            println(f"could not start a session: {e}");
+        }
+    }
+}

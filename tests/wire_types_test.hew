@@ -1,0 +1,29 @@
+import "../language/wire-types.hew";
+import std.encoding.cbor;
+import std.encoding.json;
+
+#[test]
+fn optional_referrer_can_be_omitted() {
+    let text = "{\"userId\":8,\"displayName\":\"Ada\"}";
+    let user = json.decode<UserEvent>(text).expect("valid user event");
+    assert(user.referrer.is_none());
+    assert(json.encode(user) == text);
+}
+
+#[test]
+fn a_referrer_survives_a_round_trip() {
+    let user = UserEvent { user_id: 9, display_name: "Sam", referrer: .Some("newsletter") };
+    assert(json.decode<UserEvent>(json.encode(user)) == .Ok(user));
+}
+
+#[test]
+fn a_wrong_field_type_is_rejected() {
+    assert(json.decode<UserEvent>("{\"userId\":\"nine\",\"displayName\":\"Sam\"}").is_err());
+}
+
+#[test]
+fn nested_order_items_survive_both_encodings() {
+    let order = OrderPlaced { order_id: 12, total_cents: 800, items: [LineItem { sku: "mug", quantity: 2 }] };
+    assert(json.decode<OrderPlaced>(json.encode(order)) == .Ok(order));
+    assert(cbor.decode<OrderPlaced>(cbor.encode(order)) == .Ok(order));
+}

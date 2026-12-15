@@ -1,0 +1,461 @@
+// regex_engine.hew — A regular-expression engine that never backtracks
+//
+// The pattern is parsed into a syntax tree, the tree is compiled into a
+// small instruction program, and the program runs as a Pike VM: every
+// possible match advances through the text in lock step, one character at a
+// time. Matching costs at most (program size x text length), so patterns
+// that make a backtracking engine take exponential time stay instant here.
+//
+// Syntax: literals, `.`, classes `[a-z_]` and `[^,]`, the escapes `\d` `\w`
+// `\s` `\n` `\t` `\r`, groups `( )`, alternation `|`, the quantifiers `*`
+// `+` `?`, and the anchors `^` and `$`. A backslash before punctuation, as in
+// `\.`, makes it literal; any other escaped letter or digit is an error
+// rather than a silent literal. `find` reports the leftmost match and, like
+// Perl and JavaScript, takes repetitions greedily and tries alternatives
+// from left to right. There are no lazy quantifiers, so `a*?` is an error:
+// the `?` has nothing to repeat.
+//
+// Hew features: an `indirect enum` syntax tree, a recursive-descent parser
+//   as a record with `var self` methods that `fails RegexError`, compiling a
+//   tree into a `Vec` of instructions (the program counter is the index),
+//   and scalar-indexed strings (`s.get(i)`, `s[a..b]`).
+// Run: hew run algorithms/regex_engine.hew
+// Output: matches for a list of patterns, the errors for malformed ones, then
+//   a pathological pattern that stays fast.
+// Tests: hew test tests/regex_engine_test.hew
+
+pub enum RegexError {
+    NothingToRepeat { at: i64; quantifier: char; }
+    UnclosedGroup { at: i64; }
+    UnmatchedParen { at: i64; }
+    UnclosedClass { at: i64; }
+    ReversedRange { at: i64; low: char; high: char; }
+    ClassInRange { at: i64; }
+    UnknownEscape { at: i64; escaped: char; }
+    DanglingEscape;
+}
+
+impl Display for RegexError {
+    fn fmt(self) -> string {
+        match self {
+            .NothingToRepeat { at, quantifier } => f"'{quantifier}' at {at} has nothing to repeat",
+            .UnclosedGroup { at } => f"group opened at {at} is never closed",
+            .UnmatchedParen { at } => f"')' at {at} has no matching '('",
+            .UnclosedClass { at } => f"class opened at {at} is never closed",
+            .ReversedRange { at, low, high } => f"range '{low}-{high}' at {at} runs backwards",
+            .ClassInRange { at } => f"range at {at} ends in a class, not a character",
+            .UnknownEscape { at, escaped } => f"'\\{escaped}' at {at} is not a known escape",
+            .DanglingEscape => "pattern ends with a lone '\\'",
+        }
+    }
+}
+
+impl Error for RegexError {}
+
+// A test for a single character.
+indirect enum CharTest {
+    Any;
+    Literal(char);
+    Range(char, char);
+    Digit;
+    Word;
+    Space;
+    Set { members: Vec<CharTest>; negated: bool; }
+}
+
+fn accepts(test: CharTest, c: char) -> bool {
+    match test {
+        .Any => true,
+        .Literal(expected) => c == expected,
+        .Range(low, high) => c >= low && c <= high,
+        .Digit => c.is_digit(),
+        .Word => c.is_alphanumeric() || c == '_',
+        .Space => c.is_whitespace(),
+        .Set { members, negated } => {
+            for member in members {
+                if accepts(member, c) {
+                    return !negated;
+                }
+            }
+            negated
+        }
+    }
+}
+
+indirect enum Node {
+    Empty;
+    Char(CharTest);
+    TextStart;
+    TextEnd;
+    Concat(Vec<Node>);
+    Alternate(Node, Node);
+    Star(Node);
+    Plus(Node);
+    Optional(Node);
+}
+
+// Recursive descent over the pattern, one rule per precedence level:
+//   alternation = sequence ('|' sequence)*
+//   sequence    = repeat*
+//   repeat      = atom ('*' | '+' | '?')?
+type Parser {
+    source: string;
+    pos: i64;
+}
+
+impl Parser {
+    fn peek(self) -> Option<char> {
+        self.source.get(self.pos)
+    }
+
+    fn next(var self) -> Option<char> {
+        let c = self.source.get(self.pos);
+        self.pos += 1;
+        c
+    }
+
+    fn alternation(var self) -> Node fails RegexError {
+        var node = self.sequence()?;
+        while self.peek() == .Some('|') {
+            self.pos += 1;
+            node = .Alternate(node, self.sequence()?);
+        }
+        node
+    }
+
+    fn sequence(var self) -> Node fails RegexError {
+        var items: Vec<Node> = [];
+        while let .Some(c) = self.peek() && c != '|' && c != ')' {
+            items.push(self.repeat(c)?);
+        }
+        match items.len() {
+            0 => .Empty,
+            1 => items[0],
+            _ => .Concat(items),
+        }
+    }
+
+    // `first` is the character at the cursor.
+    fn repeat(var self, first: char) -> Node fails RegexError {
+        let atom = self.atom(first)?;
+        let node = match self.peek() {
+            .Some('*') => Node.Star(atom),
+            .Some('+') => Node.Plus(atom),
+            .Some('?') => Node.Optional(atom),
+            _ => return atom,
+        };
+        self.pos += 1;
+        if let .Some(c) = self.peek() && (c == '*' || c == '+' || c == '?') {
+            return error .NothingToRepeat { at: self.pos, quantifier: c };
+        }
+        node
+    }
+
+    fn atom(var self, c: char) -> Node fails RegexError {
+        let at = self.pos;
+        self.pos += 1;
+        match c {
+            '(' => {
+                let inner = self.alternation()?;
+                if self.next() != .Some(')') {
+                    return error .UnclosedGroup { at };
+                }
+                inner
+            }
+            '*' | '+' | '?' => return error .NothingToRepeat { at, quantifier: c },
+            '[' => .Char(self.class(at)?),
+            '\\' => .Char(self.escape()?),
+            '.' => .Char(.Any),
+            '^' => .TextStart,
+            '$' => .TextEnd,
+            _ => .Char(.Literal(c)),
+        }
+    }
+
+    // The body of `[...]`, after the opening bracket.
+    fn class(var self, at: i64) -> CharTest fails RegexError {
+        let negated = self.peek() == .Some('^');
+        if negated {
+            self.pos += 1;
+        }
+        var members: Vec<CharTest> = [];
+        loop {
+            let .Some(c) = self.next() else {
+                return error .UnclosedClass { at };
+            };
+            if c == ']' && !members.is_empty() {
+                break;
+            }
+            members.push(self.class_member(c)?);
+        }
+        .Set { members, negated }
+    }
+
+    // One member of a class, starting with `c`: a character, an escape, or a
+    // range `a-z`. A `-` just before `]` is literal.
+    fn class_member(var self, c: char) -> CharTest fails RegexError {
+        let at = self.pos - 1;
+        let member = self.class_char(c)?;
+        let .Literal(low) = member else {
+            return member;
+        };
+        if self.peek() != .Some('-') {
+            return member;
+        }
+        let .Some(end) = self.source.get(self.pos + 1) else {
+            return member;
+        };
+        if end == ']' {
+            return member;
+        }
+        self.pos += 2;
+        match self.class_char(end)? {
+            .Literal(high) if high >= low => .Range(low, high),
+            .Literal(high) => return error .ReversedRange { at, low, high },
+            _ => return error .ClassInRange { at },
+        }
+    }
+
+    // A literal class character, or the escape it starts.
+    fn class_char(var self, c: char) -> CharTest fails RegexError {
+        match c {
+            '\\' => self.escape()?,
+            _ => .Literal(c),
+        }
+    }
+
+    // The character after a backslash.
+    fn escape(var self) -> CharTest fails RegexError {
+        match self.next() {
+            .Some('d') => .Digit,
+            .Some('w') => .Word,
+            .Some('s') => .Space,
+            .Some('n') => .Literal('\n'),
+            .Some('t') => .Literal('\t'),
+            .Some('r') => .Literal('\r'),
+            .Some(c) if c.is_alphanumeric() => return error .UnknownEscape { at: self.pos - 2, escaped: c },
+            .Some(c) => .Literal(c),
+            .None => return error .DanglingEscape,
+        }
+    }
+}
+
+// One instruction of the compiled program. Jump targets are indexes into
+// the program.
+enum Inst {
+    Char(CharTest);
+    AssertStart;
+    AssertEnd;
+    // Continue at both targets; the first is preferred.
+    Split(i64, i64);
+    Jump(i64);
+    Match;
+}
+
+type Compiler {
+    program: Vec<Inst>;
+}
+
+impl Compiler {
+    fn here(self) -> i64 {
+        self.program.len()
+    }
+
+    // Reserve a slot to patch once the jump target is known.
+    fn placeholder(var self) -> i64 {
+        self.program.push(.Match);
+        self.program.len() - 1
+    }
+
+    fn emit(var self, node: Node) {
+        match node {
+            .Empty => {}
+            .Char(test) => self.program.push(.Char(test)),
+            .TextStart => self.program.push(.AssertStart),
+            .TextEnd => self.program.push(.AssertEnd),
+            .Concat(items) => {
+                for item in items {
+                    self.emit(item);
+                }
+            }
+            .Alternate(left, right) => {
+                let split = self.placeholder();
+                self.emit(left);
+                let jump = self.placeholder();
+                self.program[split] = .Split(split + 1, self.here());
+                self.emit(right);
+                self.program[jump] = .Jump(self.here());
+            }
+            .Star(inner) => {
+                let split = self.placeholder();
+                self.emit(inner);
+                self.program.push(.Jump(split));
+                self.program[split] = .Split(split + 1, self.here());
+            }
+            .Plus(inner) => {
+                let start = self.here();
+                self.emit(inner);
+                self.program.push(.Split(start, self.here() + 1));
+            }
+            .Optional(inner) => {
+                let split = self.placeholder();
+                self.emit(inner);
+                self.program[split] = .Split(split + 1, self.here());
+            }
+        }
+    }
+}
+
+pub type Regex {
+    program: Vec<Inst>;
+}
+
+pub fn compile(pattern: string) -> Regex fails RegexError {
+    var parser = Parser { source: pattern, pos: 0 };
+    let tree = parser.alternation()?;
+    if parser.peek() == .Some(')') {
+        return error .UnmatchedParen { at: parser.pos };
+    }
+    var compiler = Compiler { program: [] };
+    compiler.emit(tree);
+    compiler.program.push(.Match);
+    Regex { program: compiler.program }
+}
+
+// A match in progress: where it is in the program and where in the text it
+// began.
+type Thread {
+    pc: i64;
+    start: i64;
+}
+
+// The threads alive at one text position, highest priority first. Each
+// program counter appears once: the first thread to reach it has priority,
+// and any later arrival would only repeat its future.
+type Threads {
+    list: Vec<Thread>;
+    seen: Vec<bool>;
+}
+
+impl Threads {
+    fn empty(size: i64) -> Threads {
+        Threads { list: [], seen: [false; size] }
+    }
+
+    // Add `thread` and everything it reaches without consuming a character.
+    fn add(var self, program: Vec<Inst>, thread: Thread, text: string, pos: i64) {
+        var pending = [thread];
+        while !pending.is_empty() {
+            let t = pending.pop();
+            if self.seen[t.pc] {
+                continue;
+            }
+            self.seen[t.pc] = true;
+            match program[t.pc] {
+                .Jump(target) => pending.push(Thread { ..t, pc: target }),
+                // Push the preferred branch last so that it is explored first.
+                .Split(preferred, other) => {
+                    pending.push(Thread { ..t, pc: other });
+                    pending.push(Thread { ..t, pc: preferred });
+                }
+                .AssertStart => {
+                    if pos == 0 {
+                        pending.push(Thread { ..t, pc: t.pc + 1 });
+                    }
+                }
+                .AssertEnd => {
+                    if pos == text.len() {
+                        pending.push(Thread { ..t, pc: t.pc + 1 });
+                    }
+                }
+                .Char(_) | .Match => self.list.push(t),
+            }
+        }
+    }
+}
+
+impl Regex {
+    // The leftmost match as scalar positions `(start, end)`, or `None`.
+    package fn find(self, text: string) -> Option<(i64, i64)> {
+        let size = self.program.len();
+        var found: Option<(i64, i64)> = .None;
+        var threads = Threads.empty(size);
+        for pos in 0..=text.len() {
+            // Start a new attempt here unless an earlier start already matched.
+            if found.is_none() {
+                threads.add(self.program, Thread { pc: 0, start: pos }, text, pos);
+            }
+            var next = Threads.empty(size);
+            for thread in threads.list {
+                match self.program[thread.pc] {
+                    .Match => {
+                        // Lower-priority threads cannot beat this match.
+                        found = .Some((thread.start, pos));
+                        break;
+                    }
+                    .Char(test) => {
+                        if let .Some(c) = text.get(pos) && accepts(test, c) {
+                            next.add(self.program, Thread { ..thread, pc: thread.pc + 1 }, text, pos + 1);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if next.list.is_empty() && found.is_some() {
+                break;
+            }
+            threads = next;
+        }
+        found
+    }
+
+    package fn is_match(self, text: string) -> bool {
+        self.find(text).is_some()
+    }
+}
+
+fn show(pattern: string, text: string) {
+    let regex = compile(pattern) handle error {
+        println(f"  /{pattern}/  does not compile: {error}");
+        return;
+    };
+    let result = match regex.find(text) {
+        .Some((start, end)) => f"\"{text[start..end]}\" at {start}..{end}",
+        .None => "no match",
+    };
+    println(f"  /{pattern}/  in \"{text}\"  =>  {result}");
+}
+
+fn main() {
+    println("=== Regex engine ===");
+    println("Searching:");
+    show("colou?r", "my favourite colour");
+    show("c.t", "concatenate");
+    show("a+b", "caaab");
+    show("^h.*o$", "hello");
+    show("^lo", "hello");
+    show("gr(a|e)y", "grey skies");
+    show("\\d+\\.\\d+", "version 10.42 is out");
+    show("[A-Z][a-z]+", "hello Ottawa");
+    show("[^,]+$", "a,b,last field");
+    show("(ab)*c", "xxababc");
+    show("cat|dog", "hotdog");
+    println("");
+    println("Malformed patterns:");
+    show("*a", "");
+    show("ab+?", "");
+    show("(open", "");
+    show("close)", "");
+    show("[abc", "");
+    show("[z-a]", "");
+    show("\\b", "");
+    // `a?` twenty-five times, then `a` twenty-five times, against 25 a's.
+    // A backtracking matcher tries up to 2^25 ways to share out the a's.
+    let n = 25;
+    let pattern = "a?".repeat(n) + "a".repeat(n);
+    let regex = compile(pattern).expect("well formed");
+    let text = "a".repeat(n);
+    println("");
+    println(f"Pathological: (a?)\{{n}\}a\{{n}\} against {n} a's => {regex.is_match(text)}");
+    println(f"  {regex.program.len()} instructions x {n + 1} positions, no backtracking");
+}

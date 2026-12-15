@@ -1,0 +1,15 @@
+// mandelbrot_test.hew — Tests for algorithms/mandelbrot.hew
+//
+// Run: hew test tests/mandelbrot_test.hew
+
+import "../algorithms/mandelbrot.hew";
+
+#[test]
+fn the_origin_never_escapes() {
+    assert(escape_time(0.0, 0.0).is_none());
+}
+
+#[test]
+fn far_points_escape_quickly() {
+    assert((escape_time(2.0, 2.0) ?? 99.0) < 3.0);
+}

@@ -1,0 +1,84 @@
+// collections.hew — Vec, HashMap and HashSet in everyday use
+//
+// Collections are values: passing one to a function gives the callee its own
+// copy, and a function that builds one returns it.
+//
+// Hew features:
+//   - Vec literals, spread (`[..a, ..b]`), slicing, `contains` and `get`
+//   - `map`, `filter` and `reduce` on a Vec, and iterator chains that end in
+//     `find` or `any`
+//   - HashMap: `insert`, `get` returning Option, read-modify-reinsert for
+//     counting and grouping, `for (key, value) in map`, `remove`
+//   - HashSet: de-duplication, `insert` reporting whether the value was new
+//   - sorting the keys first, because hash iteration order is unspecified
+// Run:    hew run language/collections.hew
+// Tests:  hew test tests/collections_test.hew
+import std.sort;
+
+pub fn word_counts(text: string) -> HashMap<string, i64> {
+    var counts: HashMap<string, i64> = HashMap.new();
+    for word in text.split(" ") {
+        counts.insert(word, (counts.get(word) ?? 0) + 1);
+    }
+    counts
+}
+
+pub fn group_by_length(words: Vec<string>) -> HashMap<i64, Vec<string>> {
+    var groups: HashMap<i64, Vec<string>> = HashMap.new();
+    for word in words {
+        var bucket = groups.get(word.len()) ?? [];
+        bucket.push(word);
+        groups.insert(word.len(), bucket);
+    }
+    groups
+}
+
+fn main() {
+    // ── Vec ──
+    let morning: Vec<i64> = [3, 8, 1];
+    let evening: Vec<i64> = [9, 4];
+    let all = [..morning, 7, ..evening];
+    println(f"all readings: {all:?}, middle three: {all[1..4]:?}");
+    println(f"contains 9? {all.contains(9)}; contains 2? {all.contains(2)}");
+    println(f"first: {all.get(0):?}, tenth: {all.get(9):?}");
+    let big = all.filter(|x| x > 5).map(|x| x * 10);
+    println(f"readings above 5, times ten: {big:?}");
+    let total = all.reduce(|acc, x| acc + x, 0);
+    let first_big = all.iter().find(|x| x > 5) ?? 0;
+    println(f"total {total}; first above 5 is {first_big}; any negative? {all.iter().any(|x| x < 0)}");
+    println(f"sorted: {sort.sort(all):?}, descending: {sort.reverse(sort.sort(all)):?}");
+
+    // ── HashMap: word frequencies ──
+    var counts = word_counts("the cat and the dog and the bird");
+    println("");
+    println(f"{counts.len()} distinct words:");
+    for word in sort.sort(counts.keys()) {
+        println(f"  {word}: {counts[word]}");
+    }
+    println(f"count of 'fish': {counts.get("fish"):?}");
+    let removed = counts.remove("the");
+    println(f"removed 'the' (was {removed:?}); has it now? {counts.contains_key("the")}");
+    // `for (k, v) in map` visits every entry, in no particular order.
+    var letters = 0;
+    for (word, n) in counts {
+        letters += word.len() * n;
+    }
+    println(f"letters in the remaining words: {letters}");
+
+    // ── HashMap of Vecs: grouping ──
+    println("");
+    let groups = group_by_length(["fig", "pear", "plum", "kiwi", "yam", "apple"]);
+    for length in sort.sort(groups.keys()) {
+        println(f"  {length} letters: {groups[length]:?}");
+    }
+    // ── HashSet: unique values ──
+    println("");
+    var tags: HashSet<string> = HashSet.new();
+    for tag in ["web", "api", "web", "db", "api"] {
+        if !tags.insert(tag) {
+            println(f"duplicate tag '{tag}'");
+        }
+    }
+    println(f"unique tags: {sort.sort(tags.to_vec()):?}");
+    println(f"has 'db'? {tags.contains("db")}; has 'cache'? {tags.contains("cache")}");
+}

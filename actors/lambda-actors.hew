@@ -1,0 +1,88 @@
+// lambda-actors.hew — Inline actors written like closures
+//
+// `actor |params| -> Reply { body }` declares an anonymous actor with one
+// handler and spawns it. The expression's value is a handle of type
+// `actor(Msg) -> Reply`; calling it like a function is a completion call that
+// waits and yields `Result<Reply, ActorError>`, exactly like a named actor's
+// handler. Captured values are copied into the new actor as its private state;
+// Writing a captured name makes its copy mutable, so the actor keeps a running
+// total across calls while the enclosing binding stays as it was.
+//
+// Reach for a lambda actor when a single handler is enough; declare a named
+// `actor` when you need several handlers, lifecycle hooks, or a supervisor.
+//
+// Hew features: `actor |params| -> R { .. }`, the `actor(Msg) -> R` handle
+// type, calling a handle like a function, inferred private mutable state,
+// `mailbox` on a lambda actor.
+//
+// Run: hew run actors/lambda-actors.hew
+//
+// Output: the tax owed, the chained result, the running totals, then four log
+// lines in order.
+
+fn main() {
+    // A value-returning lambda actor. `rate` is captured by value.
+    let rate = 13;
+    let tax = actor |cents: i64| -> i64 {
+        cents * rate / 100
+    };
+    let owed = tax(2500).expect("tax actor is running");
+    println(f"tax on $25.00: {owed}c");
+    // Handles are ordinary values: keep them in a Vec and call each in turn.
+    // Each is its own actor, so a fault in one cannot corrupt another.
+    let add_one = actor |x: i64| -> i64 {
+        x + 1
+    };
+    let times_ten = actor |x: i64| -> i64 {
+        x * 10
+    };
+    let minus_three = actor |x: i64| -> i64 {
+        x - 3
+    };
+    let stages: Vec<actor(i64) -> i64> = [add_one, times_ten, minus_three];
+    var value = 4;
+    for stage in stages {
+        value = stage(value).expect("stage is running");
+    }
+    println(f"(4 + 1) * 10 - 3 = {value}");
+
+    // Writing `total` gives the actor its own mutable state, starting
+    // from the value captured here. Each call sees the sum of the earlier ones.
+    // The actor changes only its copy, so `total` out here is still 0.
+    let total = 0;
+    let running = actor |cents: i64| -> i64 {
+        total += cents;
+        total
+    };
+    for cents in [500, 250, 1000] {
+        let sum = running(cents).expect("running-total actor is running");
+        println(f"running total: {sum}c");
+    }
+    println(f"the enclosing total is still {total}c");
+
+    // A unit lambda can also take one-way submissions through `mailbox`.
+    // Submission returns `Ok(Delivery)` once the message is queued; the final
+    // completion call waits behind every queued line, so all three print first.
+    let log = actor |line: string| {
+        println(f"[log] {line}");
+    };
+    let inbox = mailbox(log);
+    for line in ["starting", "working", "finishing"] {
+        inbox(line).expect("logger accepts lines");
+    }
+    log("done").expect("logger is running");
+
+    // Stop requests a graceful shutdown; stopped waits for it to finish.
+    for stage in stages {
+        stop(stage);
+    }
+    stop(tax);
+    stop(running);
+    stop(log);
+    for stage in stages {
+        stopped(stage);
+    }
+    stopped(tax);
+    stopped(running);
+    stopped(log);
+}

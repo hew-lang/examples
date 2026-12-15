@@ -1,0 +1,123 @@
+// enums-and-options.hew — Enums, pattern matching and Option<T>
+//
+// Absence is a value, `Option<T>`, not a null. Failure (Result, `fails`, `?`
+// on errors) is in error-handling.hew.
+//
+// Hew features:
+//   - enums with unit, tuple and record variants
+//   - exhaustive `match` with payload bindings, literals and guards
+//   - structural `==` on enum values (no derive needed)
+//   - `indirect enum` for a recursive type, and a user-defined generic enum
+//   - Option<T> for absence: `.Some`/`.None`, `if let`, `??`, `.map`,
+//     `.and_then`, `.ok_or` and `?`
+// Run:    hew run language/enums-and-options.hew
+// Tests:  hew test tests/enums_and_options_test.hew
+import std.iter;
+
+import std.math;
+
+pub enum Shape {
+    Dot;
+    Circle(f64);
+    Rect { w: f64; h: f64; }
+}
+
+pub fn area(shape: Shape) -> f64 {
+    match shape {
+        .Dot => 0.0,
+        .Circle(r) => math.pi() * r * r,
+        .Rect { w, h } => w * h,
+    }
+}
+
+pub fn label(shape: Shape) -> string {
+    match shape {
+        .Circle(r) if r > 10.0 => "big circle",
+        .Circle(_) => "circle",
+        .Rect { w, h } if w == h => "square",
+        .Rect { .. } => "rectangle",
+        .Dot => "dot",
+    }
+}
+
+// A recursive enum needs `indirect`.
+pub indirect enum Expr {
+    Num(i64);
+    Add(Expr, Expr);
+    Mul(Expr, Expr);
+}
+
+pub fn eval(e: Expr) -> i64 {
+    match e {
+        .Num(n) => n,
+        .Add(a, b) => eval(a) + eval(b),
+        .Mul(a, b) => eval(a) * eval(b),
+    }
+}
+
+// Generic enums work like Option does.
+pub enum Tagged<T> {
+    Fresh(T);
+    Stale(T);
+}
+
+pub fn freshest(items: Vec<Tagged<string>>) -> Option<string> {
+    for item in items {
+        if let .Fresh(value) = item {
+            return .Some(value);
+        }
+    }
+    .None
+}
+
+// Option: the index of the first even number, if there is one.
+pub fn first_even_index(values: Vec<i64>) -> Option<i64> {
+    for (i, v) in iter.enumerate(values.iter()) {
+        if v % 2 == 0 {
+            return .Some(i);
+        }
+    }
+    .None
+}
+
+// `?` on an Option returns `.None` early from an Option-returning function.
+pub fn first_even_squared(values: Vec<i64>) -> Option<i64> {
+    let i = first_even_index(values)?;
+    .Some(values[i] * values[i])
+}
+
+fn main() {
+    println("Variants and match:");
+    let shapes: Vec<Shape> = [.Dot, .Circle(2.0), .Circle(12.0), .Rect { w: 3.0, h: 3.0 }, .Rect { w: 2.0, h: 5.0 }];
+    for s in shapes {
+        println(f"  {s:?} is a {label(s)} with area {area(s)}");
+    }
+    println(f"  Circle(2.0) == Circle(2.0): {Shape.Circle(2.0) == Shape.Circle(2.0)}");
+    println(f"  Circle(2.0) == Dot: {Shape.Circle(2.0) == Shape.Dot}");
+    println("");
+    println("Recursive enum:");
+    let expr = Expr.Add(.Num(2), .Mul(.Num(3), .Num(4)));
+    println(f"  2 + 3 * 4 = {eval(expr)}");
+    println("");
+    println("Generic enum:");
+    let items: Vec<Tagged<string>> = [.Stale("v1"), .Fresh("v2"), .Fresh("v3")];
+    println(f"  freshest: {freshest(items):?}");
+    println("");
+    println("Option:");
+    let odds: Vec<i64> = [1, 3, 5];
+    let mixed: Vec<i64> = [1, 3, 6, 8];
+    println(f"  first_even_index({odds:?}) = {first_even_index(odds):?}");
+    println(f"  first_even_index({mixed:?}) = {first_even_index(mixed):?}");
+    if let .Some(i) = first_even_index(mixed) {
+        println(f"  found {mixed[i]} at index {i}");
+    }
+    // `.map` transforms a present value; `??` supplies one when absent.
+    let found = first_even_index(odds).map(|i: i64| f"index {i}") ?? "no even number";
+    println(f"  first_even_index(odds), described: {found}");
+    println(f"  first_even_squared: {first_even_squared(mixed):?}, {first_even_squared(odds):?}");
+    // `.and_then` chains a step that may itself be absent; `.ok_or` turns
+    // absence into an error value.
+    let after = first_even_index(mixed).and_then(|i| mixed.get(i + 1));
+    let missing: Result<i64, string> = first_even_index(odds).ok_or("no even number");
+    println(f"  the value after the first even one: {after:?}; for odds: {missing:?}");
+}

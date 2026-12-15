@@ -1,0 +1,188 @@
+// ascii_art.hew — Render a PPM image as ASCII art
+//
+// Reads a plain-text PPM (`P3`) image and prints it with a ramp of
+// characters from dark (space) to bright (`@`), scaled to fit an 80-column
+// terminal. Character cells are about twice as tall as they are wide, so
+// each output character stands for a block of pixels twice as tall as it is
+// wide, and shows the block's average brightness.
+//
+// Hew features:
+//   - a `gen fn` that yields the numbers in a PPM file lazily, skipping
+//     `#` comments, and fails on a token that is not a number
+//   - a `PpmError` enum for every way a file can be malformed, instead of
+//     trapping on a short pixel list
+//   - an `Image` record whose methods measure one pixel or a block of them
+//   - `(0..n).step_by(k)` to walk the image block by block
+// Run:
+//   hew run applications/ascii_art.hew                 renders a built-in image
+//   hew run applications/ascii_art.hew -- image.ppm
+//   hew run algorithms/plasma.hew > plasma.ppm && \
+//       hew run applications/ascii_art.hew -- plasma.ppm
+// Output: the image as rows of up to 80 ramp characters
+// Tests:  hew test tests/ascii_art_test.hew
+import std.fs;
+
+import std.math;
+
+import std.os;
+
+import std.string;
+
+const RAMP: string = " .:-=+*#%@";
+
+const TERM_WIDTH: i64 = 80;
+
+pub enum PpmError {
+    NotP3;
+    BadNumber(string);
+    MissingHeader;
+    BadSize { width: i64; height: i64; max_value: i64; }
+    WrongPixelCount { expected: i64; found: i64; }
+    ValueOutOfRange { value: i64; max_value: i64; }
+}
+
+impl Display for PpmError {
+    fn fmt(self) -> string {
+        match self {
+            .NotP3 => "not a plain-text PPM file (expected `P3`)",
+            .BadNumber(text) => f"`{text}` is not a number",
+            .MissingHeader => "the header needs a width, height and maximum value",
+            .BadSize { width, height, max_value } => f"invalid size {width}x{height} with maximum value {max_value}",
+            .WrongPixelCount { expected, found } => f"expected {expected} colour values, found {found}",
+            .ValueOutOfRange { value, max_value } => f"colour value {value} is outside 0 to {max_value}",
+        }
+    }
+}
+
+impl Error for PpmError {}
+
+pub type Image {
+    width: i64;
+    height: i64;
+    max_value: i64;
+    // Red, green and blue for each pixel, row by row.
+    rgb: Vec<i64>;
+}
+
+impl Image {
+    // Brightness of one pixel, from 0 to `max_value`.
+    fn brightness(self, x: i64, y: i64) -> i64 {
+        let i = (y * self.width + x) * 3;
+        (self.rgb[i] + self.rgb[i + 1] + self.rgb[i + 2]) / 3
+    }
+
+    // Average brightness of the block at (left, top), clipped at the right
+    // and bottom edges.
+    fn block_brightness(self, left: i64, top: i64, width: i64, height: i64) -> i64 {
+        var total = 0;
+        var count = 0;
+        for y in top .. math.min(top + height, self.height) {
+            for x in left .. math.min(left + width, self.width) {
+                total += self.brightness(x, y);
+                count += 1;
+            }
+        }
+        total / count
+    }
+}
+
+// Every number in the body of a PPM file, in order. `#` starts a comment that
+// runs to the end of the line.
+gen fn ppm_numbers(body: string) -> i64 fails PpmError {
+    for line in body.lines() {
+        let content = match line.find("#") {
+            .Some(i) => line[..i],
+            .None => line,
+        };
+        for word in content.replace("\t", " ").split(" ") {
+            if word.is_empty() {
+                continue;
+            }
+            yield word.to_int() handle _ {
+                return error .BadNumber(word);
+            };
+        }
+    }
+}
+
+pub fn parse_ppm(text: string) -> Image fails PpmError {
+    // The `P3` magic must stand alone, followed by whitespace.
+    match text.get(2) {
+        .Some(c) if text.starts_with("P3") && c.is_whitespace() => {}
+        _ => return error .NotP3,
+    }
+    var numbers: Vec<i64> = [];
+    for item in ppm_numbers(text[2..]) {
+        numbers.push(item?);
+    }
+    if numbers.len() < 3 {
+        return error .MissingHeader;
+    }
+    let width = numbers[0];
+    let height = numbers[1];
+    let max_value = numbers[2];
+    if width <= 0 || height <= 0 || max_value <= 0 {
+        return error .BadSize { width, height, max_value };
+    }
+    let rgb = numbers[3..];
+    if rgb.len() != width * height * 3 {
+        return error .WrongPixelCount { expected: width * height * 3, found: rgb.len() };
+    }
+    for value in rgb {
+        if value < 0 || value > max_value {
+            return error .ValueOutOfRange { value, max_value };
+        }
+    }
+    Image { width, height, max_value, rgb }
+}
+
+pub fn render(image: Image) -> Vec<string> {
+    let step_x = math.max(1, (image.width + TERM_WIDTH - 1) / TERM_WIDTH);
+    let step_y = step_x * 2;
+    var rows: Vec<string> = [];
+    for top in (0..image.height).step_by(step_y) {
+        var row = "";
+        for left in (0..image.width).step_by(step_x) {
+            let brightness = image.block_brightness(left, top, step_x, step_y);
+            let level = brightness * (RAMP.len() - 1) / image.max_value;
+            row.push(RAMP[math.min(level, RAMP.len() - 1)]);
+        }
+        rows.push(row);
+    }
+    rows
+}
+
+// A 72x48 shaded sphere on a dark background, written as PPM text so the
+// default run goes through the same parser as a file.
+fn sample_ppm() -> string {
+    let width = 72;
+    let height = 48;
+    var text = f"P3\n# shaded sphere\n{width} {height}\n255\n";
+    for y in 0..height {
+        for x in 0..width {
+            let dx = (x as f64 - 36.0) / 22.0;
+            let dy = (y as f64 - 24.0) / 22.0;
+            let d2 = dx * dx + dy * dy;
+            var level = 20;
+            if d2 < 1.0 {
+                // Light from the upper left: brighter where the surface faces it.
+                let dz = math.sqrt(1.0 - d2);
+                let light = -0.5 * dx - 0.5 * dy + 0.7 * dz;
+                level = (math.max(0.2, light) * 255.0) as i64;
+            }
+            text += f"{level} {level} {level}\n";
+        }
+    }
+    text
+}
+
+// A failing `main` prints `error: ...` to stderr and exits with status 1.
+fn main() fails dyn Error {
+    let text = match os.args().get(1) {
+        .Some(path) => fs.read(path).context(f"reading {path}")?,
+        .None => sample_ppm(),
+    };
+    for row in render(parse_ppm(text)?) {
+        println(row);
+    }
+}

@@ -1,0 +1,23 @@
+// fizzbuzz_patterns_test.hew — Tests for algorithms/fizzbuzz_patterns.hew
+//
+// Run: hew test tests/fizzbuzz_patterns_test.hew
+
+import "../algorithms/fizzbuzz_patterns.hew";
+
+#[test]
+fn fizzbuzz_words() {
+    assert(fizzbuzz_word(1) == "1");
+    assert(fizzbuzz_word(3) == "Fizz");
+    assert(fizzbuzz_word(10) == "Buzz");
+    assert(fizzbuzz_word(15) == "FizzBuzz");
+}
+
+#[test]
+fn diamond_is_symmetric() {
+    assert(diamond(2) == ["  *", " ***", "*****", " ***", "  *"]);
+}
+
+#[test]
+fn multiplication_table_right_aligns_columns() {
+    assert(multiplication_table(3) == ["   1   2   3", "   2   4   6", "   3   6   9"]);
+}

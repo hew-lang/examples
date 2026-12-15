@@ -1,0 +1,22 @@
+// chat_room_test.hew — Tests for actors/chat-room.hew: a post reaches
+// every member except its sender.
+//
+// Run: hew test tests/chat_room_test.hew
+import "../actors/chat-room.hew";
+
+#[test]
+fn post_reaches_everyone_but_the_sender() {
+    let room = spawn ChatRoom { topic: "test" };
+    let ana = Seat { name: "ana", member: spawn Member };
+    let bo = Seat { name: "bo", member: spawn Member };
+    let cy = Seat { name: "cy", member: spawn Member };
+    for seat in [ana, bo, cy] {
+        room.join(seat).expect("room is running");
+    }
+    let hello = ChatMessage { sender: "ana", text: "hello" };
+    assert(room.post(hello).expect("room is running") == 2);
+    assert(ana.member.read_all().expect("member is running") == []);
+    assert(bo.member.read_all().expect("member is running") == [hello]);
+    assert(cy.member.read_all().expect("member is running") == [hello]);
+    assert(room.stats().expect("room is running") == (1, 3));
+}

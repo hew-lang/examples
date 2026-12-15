@@ -1,0 +1,90 @@
+// closures.hew — Closures: capture, function values and factories
+//
+// Closures are ordinary values: they can be stored, passed to functions and
+// returned from them. Each one captures the variables it uses when it is
+// created.
+//
+// Hew features:
+//   - `|x| expr` closures and `fn(i64) -> i64` function types; parameter
+//     types are inferred from where the closure is used
+//   - capture by snapshot: a closure keeps the value it saw when created
+//   - body writes infer private mutable state in a closure
+//   - higher-order functions that take closures and factories that return them
+//   - `consume` parameters plus `move` to build a closure from other closures
+//   - closures as arguments to `Vec.map`, `Vec.filter`, `Vec.reduce`,
+//     iterator chains and `sort.sort_by`
+// Run:    hew run language/closures.hew
+// Tests:  hew test tests/closures_test.hew
+import std.sort;
+
+pub fn apply_twice(f: fn(i64) -> i64, x: i64) -> i64 {
+    f(f(x))
+}
+
+fn triple(x: i64) -> i64 {
+    x * 3
+}
+
+// A factory: the returned closure remembers `n`.
+pub fn make_adder(n: i64) -> fn(i64) -> i64 {
+    |x| x + n
+}
+
+// Composing needs ownership of both closures, so the parameters are
+// `consume` and the new closure takes them with `move`.
+pub fn compose(consume first: fn(i64) -> i64, consume then: fn(i64) -> i64) -> fn(i64) -> i64 {
+    move |x| then(first(x))
+}
+
+type Player {
+    name: string;
+    score: i64;
+}
+
+fn main() {
+    // A closure that captures nothing, and one that captures `offset`.
+    let square = |x: i64| x * x;
+    let offset = 10;
+    let shift = |x: i64| x + offset;
+    println(f"square(7) = {square(7)}, shift(5) = {shift(5)}");
+
+    // Captures are snapshots: changing `limit` later does not affect `over`.
+    var limit = 3;
+    let over = |x: i64| x > limit;
+    limit = 100;
+    println(f"limit is now {limit}, but over(50) = {over(50)} (it captured 3)");
+
+    // Writing `start` gives this closure private mutable state.
+    // The outer `start` is untouched.
+    let start = 100;
+    var next_id = || {
+        start += 1;
+        start
+    };
+    println(f"next_id() = {next_id()}, {next_id()}, {next_id()}; start is still {start}");
+
+    // Closures and named functions are both values.
+    println(f"apply_twice(square, 3) = {apply_twice(square, 3)}");
+    println(f"apply_twice(triple, 2) = {apply_twice(triple, 2)}");
+    let add5 = make_adder(5);
+    let add100 = make_adder(100);
+    println(f"add5(1) = {add5(1)}, add100(1) = {add100(1)}");
+    let add5_then_square = compose(add5, square);
+    println(f"add5_then_square(2) = {add5_then_square(2)}");
+
+    // Closures as arguments to the collection methods.
+    let numbers: Vec<i64> = [1, 2, 3, 4, 5, 6];
+    let threshold = 2;
+    let big_squares = numbers.filter(|n| n > threshold).map(|n| n * n);
+    let total = numbers.reduce(|acc, n| acc + n, 0);
+    println(f"squares of numbers above {threshold}: {big_squares:?}");
+    println(f"sum of {numbers:?} = {total}");
+    let evens = numbers.iter().filter(|n| n % 2 == 0).count();
+    println(f"{evens} of them are even");
+
+    // A comparator is a closure too: the strict "less than" for `sort_by`.
+    let players = [Player { name: "ada", score: 90 }, Player { name: "bo", score: 75 }, Player { name: "cy", score: 90 }];
+    let ranked = sort.sort_by(players, |a, b| a.score > b.score || (a.score == b.score && a.name < b.name));
+    let order = ranked.map(|p| f"{p.name} ({p.score})");
+    println(f"by score, then name: {order:?}");
+}

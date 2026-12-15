@@ -1,0 +1,182 @@
+// csv_pg_stats.hew — load a CSV file into PostgreSQL and report column statistics
+//
+// Reads a CSV file with `std.encoding.csv`, loads it into a temporary
+// `csv_data` table in PostgreSQL (one TEXT column per header, rows inserted
+// with bound parameters), then reads each column back and prints an HTML
+// report: for every column that is entirely numeric, the count, minimum,
+// maximum, mean and standard deviation from `hew.math.stats`. Header names
+// are quoted as SQL identifiers and escaped for HTML with `hew.template`.
+// The table is temporary, so it disappears when the connection closes.
+//
+// Hew features on show:
+//   - the PostgreSQL connection is an actor; `ReportError.Csv` and
+//     `ReportError.Stats` wrap their error types as the sole payload, so `?`
+//     converts them with no glue, and one `From` impl folds the actor's
+//     `ActorError` into `ReportError`, so the program reads as a run of `?`
+//   - `Option<Summary>` says whether a column is numeric, and `match` turns
+//     each column into a table row
+//   - `main` returns an exit status and closes the connection on every path
+//
+// Usage (needs a running PostgreSQL server; output is HTML on stdout):
+//   make build/applications/csv_pg_stats
+//   ./build/applications/csv_pg_stats applications/sample_data.csv \
+//       "host=localhost dbname=mydb" > report.html
+import hew.db.postgres;
+
+import hew.db.sql.{CellValue, Param};
+
+import hew.math.stats;
+
+import hew.template;
+
+import std.encoding.csv;
+
+import std.encoding.utf8;
+
+import std.io;
+
+import std.os;
+
+import std.string;
+
+const STYLE: string = "<style>body{font-family:sans-serif;max-width:960px;margin:2rem auto;padding:0 1rem}h1{border-bottom:1px solid #ddd;padding-bottom:.5rem}table{border-collapse:collapse;width:100%}th,td{border:1px solid #ccc;padding:.4rem .8rem;text-align:left}th{background:#f0f0f0}.text-col{color:#888;font-style:italic}</style>";
+
+const HEADER_ROW: string = "<tr><th>Column</th><th>Type</th><th>Count</th><th>Min</th><th>Max</th><th>Mean</th><th>Std Dev</th></tr>";
+
+enum ReportError {
+    Csv(csv.CsvError);
+    Database(string);
+    NoReply;
+    Stats(stats.StatsError);
+}
+
+impl Display for ReportError {
+    fn fmt(self) -> string {
+        match self {
+            .Csv(e) => f"could not read the CSV file: {e}",
+            .Database(message) => f"PostgreSQL: {message}",
+            .NoReply => "the PostgreSQL actor stopped before replying",
+            .Stats(e) => f"statistics: {stats.error_message(e)}",
+        }
+    }
+}
+
+impl Error for ReportError {}
+
+impl From<ActorError<postgres.PostgresError>> for ReportError {
+    fn from(value: ActorError<postgres.PostgresError>) -> ReportError {
+        match value {
+            ActorError.Failed(error) => ReportError.Database(postgres.error_message(error)),
+            _ => ReportError.NoReply,
+        }
+    }
+}
+
+// ── Loading ─────────────────────────────────────────────────────────────
+// Quote a header as an SQL identifier: wrap it in `"` and double any `"`.
+fn sql_identifier(name: string) -> string {
+    "\"" + name.replace("\"", "\"\"") + "\""
+}
+
+// Create `csv_data` with one TEXT column per header and insert every row.
+fn load_table(db: postgres.Conn, headers: Vec<string>, rows: Vec<Vec<string>>) fails ReportError {
+    let columns = headers.map(|h| sql_identifier(h));
+    var placeholders: Vec<string> = [];
+    for i in 1..=columns.len() {
+        placeholders.push(f"${i}");
+    }
+    db.execute(f"CREATE TEMPORARY TABLE csv_data ({columns.join(" TEXT, ")} TEXT)")?;
+    let insert = f"INSERT INTO csv_data ({columns.join(", ")}) VALUES ({placeholders.join(", ")})";
+    for row in rows {
+        db.execute_params(insert, row.map(|cell| Param.Text(cell)))?;
+    }
+}
+
+// ── Statistics ──────────────────────────────────────────────────────────
+type Summary {
+    count: i64;
+    low: f64;
+    high: f64;
+    mean: f64;
+    std_dev: f64;
+}
+
+fn summarize(values: Vec<f64>) -> Summary fails ReportError {
+    Summary { count: values.len(), low: stats.min_val(values)?, high: stats.max_val(values)?, mean: stats.mean(values)?, std_dev: stats.std_dev(values)? }
+}
+
+// The column's values as numbers, or `None` if it is empty or any cell is
+// NULL or not a number.
+fn numeric_values(db: postgres.Conn, column: string) -> Option<Vec<f64>> fails ReportError {
+    let result = db.query(f"SELECT {column} FROM csv_data")?;
+    var values: Vec<f64> = [];
+    for row in result.rows {
+        let .Text(raw) = row.values[0] else {
+            return .None;
+        };
+        let .Ok(value) = utf8.decode_lossy(raw).trim().to_float() else {
+            return .None;
+        };
+        values.push(value);
+    }
+    if values.is_empty() {
+        return .None;
+    }
+    .Some(values)
+}
+
+type ColumnReport {
+    name: string;
+    summary: Option<Summary>;
+}
+
+fn analyze(db: postgres.Conn, name: string) -> ColumnReport fails ReportError {
+    let values = numeric_values(db, sql_identifier(name))?;
+    let summary: Option<Summary> = match values {
+        .Some(v) => .Some(summarize(v)?),
+        .None => .None,
+    };
+    ColumnReport { name, summary }
+}
+
+// ── Report ──────────────────────────────────────────────────────────────
+fn report_row(column: ColumnReport, row_count: i64) -> string {
+    let name = template.escape(column.name);
+    match column.summary {
+        .Some(s) => f"<tr><td>{name}</td><td>numeric</td><td>{s.count}</td><td>{s.low}</td><td>{s.high}</td><td>{s.mean}</td><td>{s.std_dev}</td></tr>",
+        .None => f"<tr><td>{name}</td><td class=\"text-col\">text</td><td>{row_count}</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td></tr>",
+    }
+}
+
+fn report_page(path: string, row_count: i64, columns: Vec<ColumnReport>) -> string {
+    let title = f"CSV Statistics: {template.escape(path)}";
+    let rows = columns.map(|c| report_row(c, row_count)).join("\n");
+    f"<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{title}</title>{STYLE}</head><body>\n<h1>{title}</h1>\n<p>Source: {template.escape(path)} &mdash; {row_count} rows, {columns.len()} columns</p>\n<table><thead>{HEADER_ROW}</thead><tbody>\n{rows}\n</tbody></table>\n</body></html>"
+}
+
+fn run(path: string, db: postgres.Conn) fails ReportError {
+    let table = csv.parse_file(path)?;
+    load_table(db, table.hdrs, table.data)?;
+    var columns: Vec<ColumnReport> = [];
+    for name in table.hdrs {
+        columns.push(analyze(db, name)?);
+    }
+    println(report_page(path, table.data.len(), columns));
+}
+
+fn main() -> i32 {
+    let args = os.args();
+    let (.Some(path), .Some(connstr)) = (args.get(1), args.get(2)) else {
+        let _ = io.write_err("usage: csv_pg_stats <file.csv> <connstr>\n  example: csv_pg_stats data.csv \"host=localhost dbname=mydb\"\n");
+        return 2;
+    };
+    let db = spawn postgres.Conn { connstr };
+    let outcome = run(path, db);
+    stop(db);
+    stopped(db);
+    outcome handle e {
+        let _ = io.write_err(f"csv_pg_stats: {e}\n");
+        return 1;
+    };
+    0
+}

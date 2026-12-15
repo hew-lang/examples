@@ -1,0 +1,76 @@
+// http-client.hew — Outbound HTTP requests with std.net.http.client
+//
+// Talks to the local server from networking/http-server.hew, so it needs no
+// internet access: start the server first, then run the client.
+//
+// Hew features:
+//   - `client.get_string` / `post_string`: just the body, with a typed
+//     HTTP error on failure
+//   - `client.get` / `request`: a `Response` with `status()`,
+//     `content_type()` and `body()`, for any method and with custom headers
+//   - wrapping an HTTP error with the requested URL, `?`, and a `fails`
+//     main: an unreachable server ends the program with one error message and
+//     exit status 1
+// Run:
+//   hew run networking/http-server.hew &
+//   hew run networking/http-client.hew
+//   hew run networking/http-client.hew -- http://localhost:9090   (any base URL)
+// Output: three bodies on one line each, then the status, content type and
+//         body of three full responses (200, 405 and 404)
+import std.net.http.client;
+
+import std.os;
+
+enum ClientError {
+    Unreachable { url: string; cause: client.HttpError; }
+}
+
+impl Display for ClientError {
+    fn fmt(self) -> string {
+        match self {
+            .Unreachable { url, cause } => f"could not reach {url}; is networking/http-server.hew running? {cause}",
+        }
+    }
+}
+
+impl Error for ClientError {}
+
+// Prints a response's status line, content type and body.
+fn show(label: string, response: client.Response) fails client.HttpError {
+    println(label);
+    println(f"  status:       {response.status()}");
+    println(f"  content-type: {response.content_type()? ?? "<absent>"}");
+    println(f"  body:         {(response.body()?).trim()}");
+}
+
+// The body at `url`, preserving the URL and HTTP failure together.
+fn fetch(url: string) -> string fails ClientError {
+    client.get_string(url) handle cause {
+        return error .Unreachable { url, cause };
+    }
+}
+
+// The reply to posting `body` as plain text to `url`.
+fn post(url: string, body: string) -> string fails ClientError {
+    client.post_string(url, "text/plain", body) handle cause {
+        return error .Unreachable { url, cause };
+    }
+}
+
+fn main() fails dyn Error {
+    let base = os.args().get(1) ?? "http://localhost:8080";
+    println(f"=== HTTP client against {base} ===");
+    // The simplest form: only the body, or a checked HTTP error.
+    let greeting = fetch(f"{base}/")?;
+    println(f"GET / -> {greeting.trim()}");
+    let hello = fetch(f"{base}/hello/Hew")?;
+    println(f"GET /hello/Hew -> {hello.trim()}");
+    let echoed = post(f"{base}/echo", "hello from the client")?;
+    println(f"POST /echo -> {echoed}");
+    // The full response, for the status code and headers as well.
+    show("GET /health", client.get(f"{base}/health")?)?;
+    // `request` takes any method and a list of (name, value) headers.
+    let headers: Vec<(string, string)> = [("Accept", "text/plain")];
+    show("PUT /echo", client.request("PUT", f"{base}/echo", "nope", headers)?)?;
+    show("GET /missing", client.get(f"{base}/missing")?)?;
+}

@@ -1,0 +1,373 @@
+// microgpt.hew — A complete GPT, trained and sampled in pure Hew
+//
+// A port of Karpathy's microgpt.py: a character-level transformer that learns
+// from a list of names and then invents new ones. No FFI and no tensor
+// library: every number is a scalar on the autograd tape from autograd.hew.
+// The program reads the dataset as input.txt in the current directory; see
+// README.md to fetch it.
+//
+// Hew features:
+//   - importing a sibling module: `import autograd.{Tape, Value}`
+//   - records nested in records (`Model` holds a `Vec<Layer>`, `Context` a
+//     `Vec<KvCache>`)
+//   - `Option` with `let ... else`, eager `map`/`filter` on Vecs, repeat
+//     literals and `std.sort`
+//   - a `DatasetError` enum for a `fails` main
+//   - std.random's CPython-compatible generator, which lets a seeded run
+//     reproduce the Python reference
+// Run:
+//   make build/microgpt/microgpt
+//   cd microgpt && ../build/microgpt/microgpt
+// Output: the dataset and model sizes, the loss after each training step,
+//         then 20 sampled names
+// Tests:  hew test tests/microgpt_test.hew
+import std.fs;
+
+import std.math;
+
+import std.random;
+
+import std.sort;
+
+import std.string;
+
+import autograd.{Tape, Value};
+
+const N_LAYER: i64 = 1; // transformer blocks
+const N_EMBD: i64 = 16; // embedding width
+const N_HEAD: i64 = 4; // attention heads per block
+const HEAD_DIM: i64 = N_EMBD / N_HEAD;
+
+const BLOCK_SIZE: i64 = 16; // longest context; the longest name has 15 letters
+pub const NUM_STEPS: i64 = 200; // microgpt.py trains for 1000
+const NUM_SAMPLES: i64 = 20;
+
+const LEARNING_RATE: f64 = 0.01; // at the first step; it decays to zero
+
+const TEMPERATURE: f64 = 0.5; // below 1 favours likelier letters
+
+// ── Dataset and tokenizer ───────────────────────────────────────────────
+enum DatasetError {
+    Unreadable { path: string; cause: fs.IoError; }
+    Empty(string);
+}
+
+impl Display for DatasetError {
+    fn fmt(self) -> string {
+        match self {
+            .Unreadable { path, cause } => f"reading {path} (see README.md for the dataset): {cause}",
+            .Empty(path) => f"{path} has no names (see README.md for the dataset)",
+        }
+    }
+}
+
+impl Error for DatasetError {}
+
+// Each non-blank line of the file is one document.
+fn load_docs(path: string) -> Vec<string> fails DatasetError {
+    let text = fs.read(path) handle cause {
+        return error .Unreadable { path, cause };
+    };
+    let docs = text.lines().map(|line| line.trim()).filter(|line| !line.is_empty());
+    if docs.is_empty() {
+        return error .Empty(path);
+    }
+    docs
+}
+
+// 0..n in the order CPython's random.shuffle leaves a list of n items.
+// random.shuffle permutes a Vec<i64> exactly as CPython permutes any list of
+// the same length, so shuffling indices reproduces microgpt.py's order.
+pub fn shuffled_order(n: i64) -> Vec<i64> {
+    var order: Vec<i64> = [];
+    for i in 0..n {
+        order.push(i);
+    }
+    random.shuffle(order)
+}
+
+// Characters become token ids 0..n-1 in sorted order; id n is BOS, the marker
+// placed at both ends of every document.
+type Tokenizer {
+    chars: Vec<char>;
+    ids: HashMap<char, i64>;
+}
+
+impl Tokenizer {
+    package fn new(docs: Vec<string>) -> Tokenizer {
+        var seen: HashSet<char> = HashSet.new();
+        for doc in docs {
+            for c in doc {
+                seen.insert(c);
+            }
+        }
+        let chars = sort.sort(seen.to_vec());
+        var ids: HashMap<char, i64> = HashMap.new();
+        for (i, c) in chars.iter().enumerate() {
+            ids.insert(c, i);
+        }
+        Tokenizer { chars, ids }
+    }
+
+    package fn bos(self) -> i64 {
+        self.chars.len()
+    }
+
+    package fn vocab_size(self) -> i64 {
+        self.chars.len() + 1
+    }
+
+    // [BOS] + one token per character + [BOS]. The vocabulary was built from
+    // these documents, so every character has an id.
+    package fn encode(self, doc: string) -> Vec<i64> {
+        var tokens = [self.bos()];
+        for c in doc {
+            tokens.push(self.ids[c]);
+        }
+        tokens.push(self.bos());
+        tokens
+    }
+
+    // The character a token stands for; BOS stands for none.
+    package fn decode(self, token: i64) -> Option<char> {
+        self.chars.get(token)
+    }
+}
+
+// ── Model ───────────────────────────────────────────────────────────────
+// One transformer block's weights. A matrix is a Vec of rows, and `linear`
+// takes one dot product per row, so each matrix is outputs x inputs.
+type Layer {
+    attn_wq: Vec<Vec<Value>>;
+    attn_wk: Vec<Vec<Value>>;
+    attn_wv: Vec<Vec<Value>>;
+    attn_wo: Vec<Vec<Value>>;
+    mlp_fc1: Vec<Vec<Value>>;
+    mlp_fc2: Vec<Vec<Value>>;
+}
+
+// The weights, as handles to leaves on a tape. `wte[token]` is that token's
+// embedding and `wpe[pos]` that position's.
+type Model {
+    wte: Vec<Vec<Value>>;
+    wpe: Vec<Vec<Value>>;
+    lm_head: Vec<Vec<Value>>;
+    layers: Vec<Layer>;
+}
+
+// An nout x nin matrix drawn from N(0, 0.08^2), row by row.
+fn gaussian(nout: i64, nin: i64) -> Vec<Vec<f64>> {
+    var rows: Vec<Vec<f64>> = [];
+    for _ in 0..nout {
+        var row: Vec<f64> = [];
+        for _ in 0..nin {
+            row.push(random.gauss(0.0, 0.08));
+        }
+        rows.push(row);
+    }
+    rows
+}
+
+// Draws fresh weights in the same order as microgpt.py's `params` and records
+// them as the leading leaves of a tape. Returns the model's handles and the
+// weights themselves. Every tape later built with `Tape.with_leaves` from a
+// copy of those weights puts each one at the same position, so the handles
+// stay valid for the whole run.
+pub fn init_model(vocab_size: i64) -> (Model, Vec<f64>) {
+    var tape = Tape.new();
+    let wte = tape.leaves(gaussian(vocab_size, N_EMBD));
+    let wpe = tape.leaves(gaussian(BLOCK_SIZE, N_EMBD));
+    let lm_head = tape.leaves(gaussian(vocab_size, N_EMBD));
+    var layers: Vec<Layer> = [];
+    for _ in 0..N_LAYER {
+        let attn_wq = tape.leaves(gaussian(N_EMBD, N_EMBD));
+        let attn_wk = tape.leaves(gaussian(N_EMBD, N_EMBD));
+        let attn_wv = tape.leaves(gaussian(N_EMBD, N_EMBD));
+        let attn_wo = tape.leaves(gaussian(N_EMBD, N_EMBD));
+        let mlp_fc1 = tape.leaves(gaussian(4 * N_EMBD, N_EMBD));
+        let mlp_fc2 = tape.leaves(gaussian(N_EMBD, 4 * N_EMBD));
+        layers.push(Layer { attn_wq, attn_wk, attn_wv, attn_wo, mlp_fc1, mlp_fc2 });
+    }
+    (Model { wte, wpe, lm_head, layers }, tape.all_values())
+}
+
+// The keys and values one block has computed for every position so far.
+type KvCache {
+    keys: Vec<Vec<Value>>;
+    values: Vec<Vec<Value>>;
+}
+
+// One document's forward pass: a tape that starts with the current weights,
+// and a KV cache per block.
+type Context {
+    tape: Tape;
+    caches: Vec<KvCache>;
+}
+
+impl Context {
+    fn new(weights: Vec<f64>) -> Context {
+        Context { tape: Tape.with_leaves(weights), caches: [KvCache { keys: [], values: [] }; N_LAYER] }
+    }
+
+    // Logits for the token after `token` at position `pos`. GPT-2 with RMSNorm
+    // instead of LayerNorm, no biases, and ReLU instead of GeLU.
+    fn gpt(var self, model: Model, token: i64, pos: i64) -> Vec<Value> {
+        let embedded = self.tape.add_each(model.wte[token], model.wpe[pos]);
+        var x = self.tape.rmsnorm(embedded);
+        for li in 0..N_LAYER {
+            let layer = model.layers[li];
+            x = self.attention(layer, li, x);
+            x = self.mlp(layer, x);
+        }
+        self.tape.linear(x, model.lm_head)
+    }
+
+    // Multi-head causal self-attention over the cached positions, with a
+    // residual connection.
+    fn attention(var self, layer: Layer, li: i64, x: Vec<Value>) -> Vec<Value> {
+        let normed = self.tape.rmsnorm(x);
+        let q = self.tape.linear(normed, layer.attn_wq);
+        self.caches[li].keys.push(self.tape.linear(normed, layer.attn_wk));
+        self.caches[li].values.push(self.tape.linear(normed, layer.attn_wv));
+        var heads: Vec<Value> = [];
+        for h in 0..N_HEAD {
+            heads.append(self.head(self.caches[li], q, h * HEAD_DIM));
+        }
+        self.tape.add_each(self.tape.linear(heads, layer.attn_wo), x)
+    }
+
+    // One head: its slice of the query scores every cached key, and the
+    // softmax of those scores weights the cached values.
+    fn head(var self, cache: KvCache, q: Vec<Value>, lo: i64) -> Vec<Value> {
+        let hi = lo + HEAD_DIM;
+        var scores: Vec<Value> = [];
+        for k in cache.keys {
+            let dot = self.tape.dot(q[lo..hi], k[lo..hi]);
+            scores.push(self.tape.scale(dot, 1.0 / math.sqrt(HEAD_DIM as f64)));
+        }
+        let attn_weights = self.tape.softmax(scores);
+        var out: Vec<Value> = [];
+        for j in lo..hi {
+            let column = cache.values.map(|v| v[j]);
+            out.push(self.tape.dot(attn_weights, column));
+        }
+        out
+    }
+
+    // The feed-forward block, also with a residual connection.
+    fn mlp(var self, layer: Layer, x: Vec<Value>) -> Vec<Value> {
+        let hidden = self.tape.linear(self.tape.rmsnorm(x), layer.mlp_fc1);
+        let activated = self.tape.relu_each(hidden);
+        self.tape.add_each(self.tape.linear(activated, layer.mlp_fc2), x)
+    }
+}
+
+// ── Training ────────────────────────────────────────────────────────────
+// Adam with bias correction. It counts its own steps; the caller picks the
+// learning rate for each one.
+type Adam {
+    beta1: f64;
+    beta2: f64;
+    eps: f64;
+    m: Vec<f64>; // running mean of gradients
+    v: Vec<f64>; // running mean of squared gradients
+    steps: i64;
+}
+
+impl Adam {
+    package fn new(n: i64) -> Adam {
+        Adam { beta1: 0.85, beta2: 0.99, eps: 1.0e-8, m: [0.0; n], v: [0.0; n], steps: 0 }
+    }
+
+    // The weights after one step against `grads`.
+    package fn update(var self, weights: Vec<f64>, grads: Vec<f64>, lr: f64) -> Vec<f64> {
+        self.steps += 1;
+        let t = self.steps as f64;
+        let m_correction = 1.0 - math.pow(self.beta1, t);
+        let v_correction = 1.0 - math.pow(self.beta2, t);
+        var updated: Vec<f64> = [];
+        for i in 0..weights.len() {
+            let g = grads[i];
+            self.m[i] = self.beta1 * self.m[i] + (1.0 - self.beta1) * g;
+            self.v[i] = self.beta2 * self.v[i] + (1.0 - self.beta2) * g * g;
+            let m_hat = self.m[i] / m_correction;
+            let v_hat = self.v[i] / v_correction;
+            updated.push(weights[i] - lr * m_hat / (math.sqrt(v_hat) + self.eps));
+        }
+        updated
+    }
+}
+
+// Decays linearly from LEARNING_RATE to zero over the run.
+pub fn learning_rate(step: i64) -> f64 {
+    LEARNING_RATE * (1.0 - step as f64 / NUM_STEPS as f64)
+}
+
+// Mean cross-entropy of predicting each next token of `tokens`, and its
+// gradient for every weight. The weights are the tape's first leaves, so the
+// first weights.len() gradients are theirs.
+pub fn train_step(model: Model, weights: Vec<f64>, tokens: Vec<i64>) -> (f64, Vec<f64>) {
+    let n = math.min(BLOCK_SIZE, tokens.len() - 1);
+    var ctx = Context.new(weights);
+    var losses: Vec<Value> = [];
+    for pos in 0..n {
+        let probs = ctx.tape.softmax(ctx.gpt(model, tokens[pos], pos));
+        losses.push(ctx.tape.neg(ctx.tape.log(probs[tokens[pos + 1]])));
+    }
+    let loss = ctx.tape.scale(ctx.tape.sum(losses), 1.0 / n as f64);
+    (ctx.tape.data(loss), ctx.tape.backward(loss)[0..weights.len()])
+}
+
+// ── Sampling ────────────────────────────────────────────────────────────
+// Generates one name, drawing each letter from the temperature-scaled
+// distribution until the model emits BOS or the context is full.
+fn sample(model: Model, weights: Vec<f64>, tok: Tokenizer) -> string {
+    var ctx = Context.new(weights);
+    var token = tok.bos();
+    var name = "";
+    for pos in 0..BLOCK_SIZE {
+        let logits = ctx.tape.scale_each(ctx.gpt(model, token, pos), 1.0 / TEMPERATURE);
+        let probs = ctx.tape.softmax(logits);
+        token = draw(ctx.tape.values(probs));
+        let .Some(c) = tok.decode(token) else {
+            break;
+        };
+        name.push(c);
+    }
+    name
+}
+
+// An index drawn with probability proportional to its weight. random.choices
+// takes cumulative weights and bisects them, as CPython's random.choices does.
+pub fn draw(probs: Vec<f64>) -> i64 {
+    var cumulative: Vec<f64> = [];
+    var total = 0.0;
+    for p in probs {
+        total += p;
+        cumulative.push(total);
+    }
+    random.choices(cumulative, total, 1).expect("positive cumulative probability weights")
+}
+
+fn main() fails DatasetError {
+    random.seed(42);
+    let loaded = load_docs("input.txt")?;
+    let docs = shuffled_order(loaded.len()).map(|i| loaded[i]);
+    println(f"num docs: {docs.len()}");
+    let tok = Tokenizer.new(docs);
+    println(f"vocab size: {tok.vocab_size()}");
+    let (model, initial) = init_model(tok.vocab_size());
+    var weights = initial;
+    println(f"num params: {weights.len()}");
+    var adam = Adam.new(weights.len());
+    for step in 0..NUM_STEPS {
+        let tokens = tok.encode(docs[step % docs.len()]);
+        let (loss, grads) = train_step(model, weights, tokens);
+        weights = adam.update(weights, grads, learning_rate(step));
+        println(f"step {step + 1} / {NUM_STEPS} | loss {loss}");
+    }
+    println("--- inference (new, hallucinated names) ---");
+    for i in 1..=NUM_SAMPLES {
+        println(f"sample {f"{i}".pad_left(2, ' ')}: {sample(model, weights, tok)}");
+    }
+}

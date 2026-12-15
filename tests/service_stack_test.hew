@@ -1,0 +1,38 @@
+// service_stack_test.hew — Tests for supervision/service-stack.hew: under
+// `rest_for_one` a crash restarts the crashed child and every child declared
+// after it, and nothing declared before it.
+//
+// Run: hew test tests/service_stack_test.hew
+import "../supervision/service-stack.hew";
+
+#[test]
+fn db_crash_restarts_db_and_api_but_not_cache() {
+    let stack = spawn ServiceStack;
+    let cache = stack.cache;
+    let db = stack.db;
+    let api = stack.api;
+    assert(cache.warm().expect("cache is running") == 10);
+    assert(api.request(db).expect("api is running") == "request 1 -> query 1");
+    let _ = db.drop_connection();
+    restarted(db);
+    assert(cache.warm().expect("cache is running") == 20);
+    assert(api.request(db).expect("api is running") == "request 1 -> query 1");
+    stop(stack);
+    stopped(stack);
+}
+
+#[test]
+fn cache_crash_restarts_all_three() {
+    let stack = spawn ServiceStack;
+    let cache = stack.cache;
+    let db = stack.db;
+    let api = stack.api;
+    cache.warm().expect("cache is running");
+    api.request(db).expect("api is running");
+    let _ = cache.corrupt();
+    restarted(cache);
+    assert(cache.warm().expect("cache is running") == 10);
+    assert(api.request(db).expect("api is running") == "request 1 -> query 1");
+    stop(stack);
+    stopped(stack);
+}

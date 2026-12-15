@@ -1,0 +1,123 @@
+// generic_nested.hew — Generic types, nested type arguments and trait bounds
+//
+// Generic types compose: a stack of pairs is still an ordinary value, and
+// trait bounds say what a generic function needs from its type arguments.
+//
+// Hew features:
+//   - generic records (`Pair<A, B>`, `Stack<T>`) and nesting them
+//     (`Stack<Pair<string, i64>>`, `Option<Pair<...>>`)
+//   - generic functions with inferred type arguments, and annotations where
+//     nothing else fixes them
+//   - `impl<T> Stack<T>` for methods on a generic type
+//   - trait bounds (`T: Describe`, `T: Ord + Clone`) and a trait with an
+//     associated type
+// Run:    hew run language/generic_nested.hew
+// Tests:  hew test tests/generic_nested_test.hew
+import std.math;
+
+import std.sort;
+
+pub type Pair<A, B> {
+    first: A;
+    second: B;
+}
+
+pub fn swap<A, B>(p: Pair<A, B>) -> Pair<B, A> {
+    Pair { first: p.second, second: p.first }
+}
+
+pub type Stack<T> {
+    items: Vec<T>;
+}
+
+impl<T> Stack<T> {
+    pub fn new() -> Stack<T> {
+        Stack { items: [] }
+    }
+    pub fn push(var self, item: T) {
+        self.items.push(item);
+    }
+    pub fn pop(var self) -> Option<T> {
+        match self.items.is_empty() {
+            true => .None,
+            false => .Some(self.items.pop()),
+        }
+    }
+    pub fn len(self) -> i64 {
+        self.items.len()
+    }
+}
+
+// A bound lets generic code call trait methods on T.
+pub trait Describe {
+    fn describe(self) -> string;
+}
+
+impl Describe for i64 {
+    fn describe(self) -> string {
+        f"the number {self}"
+    }
+}
+
+impl Describe for string {
+    fn describe(self) -> string {
+        f"the word '{self}'"
+    }
+}
+
+pub fn describe_all<T: Describe>(items: Vec<T>) -> Vec<string> {
+    items.map(|item| item.describe())
+}
+
+// Bounds combine with `+`: ranking needs `Ord`, and copying the leaders out
+// needs `Clone`. Fewer than two items gives back what there is.
+pub fn top_two<T: Ord + Clone>(items: Vec<T>) -> Vec<T> {
+    let ranked = sort.sort_by(items, |a, b| a > b);
+    ranked[0..math.min(2, ranked.len())]
+}
+
+// An associated type: each implementation names what it produces.
+trait Source {
+    type Item;
+    fn produce(self) -> Self.Item;
+}
+
+type Counter {
+    start: i64;
+}
+
+impl Source for Counter {
+    type Item = Pair<string, i64>;
+    fn produce(self) -> Pair<string, i64> {
+        Pair { first: "count", second: self.start + 1 }
+    }
+}
+
+fn main() {
+    // Type arguments are inferred from the fields...
+    let p = Pair { first: "answer", second: 42 };
+    let q = swap(p);
+    println(f"swap: {p:?} -> {q:?}");
+
+    // ...or written as an annotation when nothing else fixes them.
+    var scores: Stack<Pair<string, i64>> = Stack.new();
+    scores.push(Pair { first: "ada", second: 90 });
+    scores.push(Pair { first: "grace", second: 95 });
+    println(f"stack of pairs holds {scores.len()} items");
+    let top: Option<Pair<string, i64>> = scores.pop();
+    if let .Some(Pair { first, second }) = top {
+        println(f"popped {first} with {second}");
+    }
+    // Nesting goes as deep as you like.
+    var nested: Stack<Stack<i64>> = Stack.new();
+    var inner: Stack<i64> = Stack.new();
+    inner.push(1);
+    inner.push(2);
+    nested.push(inner);
+    println(f"nested: {nested:?}");
+    println(f"bounded: {describe_all([7, 8]):?}");
+    println(f"bounded: {describe_all(["hew"]):?}");
+    println(f"top two: {top_two([4, 9, 2, 7]):?} {top_two(["pear", "fig", "apple"]):?}");
+    let counter = Counter { start: 41 };
+    println(f"associated type: {counter.produce():?}");
+}

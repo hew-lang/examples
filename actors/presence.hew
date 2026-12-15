@@ -1,0 +1,188 @@
+// presence.hew — Track who is online by monitoring connection actors
+//
+// A chat server keeps one Connection actor per client and a Presence actor
+// that lists who is online. Connections end without Presence taking part: a
+// client goes idle and its connection closes itself, or an operator kicks it.
+// Presence does not own the connections and nobody tells it about either
+// event. It monitors each one instead.
+//
+// `monitor(actor)` subscribes the calling actor to the target's end. The
+// runtime then delivers one `DownNotification` to the watcher's
+// `#[on(down)]` hook, carrying the monitor's id and a `DownReason`:
+//
+//   Stopped       the target finished a graceful stop (`stop`)
+//   Terminated    the target was cancelled (`terminate`); queued work is lost
+//   Crashed(kind) the target faulted
+//
+// The returned `MonitorRef` is a resource: the subscription lasts as long as
+// the ref does, so Presence keeps every ref in its state. Closing a ref
+// withdraws the subscription, and that target's end is then not reported.
+// A monitor watches without interfering. Its sibling `link(actor)` is for
+// actors that must not outlive each other: a linked actor's crash takes the
+// caller down too, unless the caller handles it in an `#[on(link)]` hook.
+// Supervisors are the usual owner of crash recovery; see supervision/.
+//
+// Each Connection closes itself after `idle_limit` with no traffic, using a
+// one-shot timer. A timer that fired while a message was still queued is
+// stale by the time it runs, so each arming carries a number and only the
+// latest one closes the connection (the same guard as debounce.hew).
+//
+// Presence forwards each departure to `main` over a pipe, so `main` waits on
+// the event itself rather than sleeping and checking.
+//
+// Hew features: `monitor`, `#[on(down)]`, `DownReason`, `MonitorRef.close`,
+// `stop`/`terminate`/`stopped`, `stop(self)` from a timer, `stream.pipe`.
+//
+// Run: hew run actors/presence.hew
+//
+// Output: who is online, each client's greeting, each departure and why it
+// happened, who is left, then the end of the departure stream.
+//
+// Tests: hew test tests/presence_test.hew
+import std.link_monitor.{DownNotification, DownReason, MonitorRef};
+
+import std.sort;
+
+import std.stream;
+
+pub actor Connection {
+    let peer: string;
+    let idle_limit: duration;
+    var armed: i64 = 0;
+    var idle: Option<Timer> = .None;
+
+    #[on(start)]
+    fn open() {
+        rearm();
+    }
+
+    receive fn send(text: string) -> string {
+        rearm();
+        f"{peer}: {text}"
+    }
+
+    // Delivered once the connection has been idle for `idle_limit`, unless
+    // a later message re-armed the timer first.
+    receive fn idle_for(arming: i64) {
+        if arming == armed {
+            stop(self);
+        }
+    }
+
+    fn rearm() {
+        if let .Some(timer) = idle.take() {
+            timer.cancel();
+        }
+        armed += 1;
+        idle = .Some(mailbox(self, after: idle_limit).idle_for(armed));
+    }
+}
+
+pub type Departure {
+    peer: string;
+    reason: DownReason;
+}
+
+impl Display for Departure {
+    fn fmt(self) -> string {
+        let how = match self.reason {
+            .Stopped => "closed",
+            .Terminated => "was cut off",
+            .Crashed(kind) => f"crashed ({kind:?})",
+            .MonitorLost | .LocalShutdown => "was lost",
+        };
+        f"{self.peer}'s connection {how}"
+    }
+}
+
+pub actor Presence {
+    let departures: stream.Sink<Departure>;
+    var peers: HashMap<u64, string> = HashMap.new();
+    var watches: HashMap<string, MonitorRef> = HashMap.new();
+
+    receive fn arrived(peer: string, connection: Connection) {
+        let watch = monitor(connection).expect("presence is an actor");
+        peers.insert(watch.id().value, peer);
+        watches.insert(peer, watch);
+    }
+
+    // Stops tracking `peer` without waiting for its connection to end.
+    receive fn forget(peer: string) {
+        if let .Some(watch) = watches.remove(peer) {
+            peers.remove(watch.id().value);
+            watch.close();
+        }
+    }
+
+    receive fn online() -> Vec<string> {
+        sort.sort(watches.keys())
+    }
+
+    #[on(down)]
+    fn departed(note: DownNotification) {
+        let .Some(peer) = peers.remove(note.monitor.value) else {
+            return;
+        };
+        watches.remove(peer);
+        departures.send(Departure { peer, reason: note.reason }).expect("main is listening");
+    }
+}
+
+pub fn connect(presence: Presence, peer: string, idle_limit: duration) -> Connection {
+    let connection = spawn Connection { peer, idle_limit };
+    presence.arrived(peer, connection).expect("presence is running");
+    connection
+}
+
+// Sends `text` over a connection that may already have closed itself.
+fn say(connection: Connection, text: string) {
+    match connection.send(text) {
+        .Ok(echo) => println(echo),
+        .Err(error) => println(f"not delivered: {error}"),
+    }
+}
+
+// Waits for Presence to report the next departure.
+fn await_departure(events: stream.Stream<Departure>) {
+    match events.recv() {
+        .Some(departure) => println(f"{departure}"),
+        .None => println("no more departures: presence has stopped"),
+    }
+}
+
+fn show_online(presence: Presence) {
+    let online = presence.online().expect("presence is running");
+    println(f"online: {online:?}");
+}
+
+fn main() {
+    let (departures, events) = stream.pipe<Departure>(4).expect("create pipe");
+    let presence = spawn Presence { departures };
+    // Ana's client has a short idle limit, so she says hello straight away;
+    // the others would wait a minute.
+    let ana = connect(presence, "ana", 50ms);
+    say(ana, "hello");
+    let bo = connect(presence, "bo", 60s);
+    let cy = connect(presence, "cy", 60s);
+    show_online(presence);
+    say(bo, "hello");
+    say(cy, "hello");
+    // Ana goes quiet. Her connection's idle timer closes it, and Presence
+    // hears about it; `main` waits for that report instead of sleeping.
+    say(bo, "anyone here?");
+    await_departure(events);
+    // An operator kicks Bo: `terminate` cancels the connection outright.
+    terminate(bo);
+    await_departure(events);
+    show_online(presence);
+    // Cy moves to another server: Presence stops watching first, so the
+    // connection closing afterwards is not a departure.
+    presence.forget("cy").expect("presence is running");
+    stop(cy);
+    stopped(cy);
+    show_online(presence);
+    // Stopping Presence closes its sink, which ends the stream of departures.
+    stop(presence);
+    stopped(presence);
+    await_departure(events);
+}

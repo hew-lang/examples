@@ -1,0 +1,37 @@
+// ascii_art_test.hew — Tests for the PPM parser and renderer in
+// applications/ascii_art.hew
+//
+// Run: hew test tests/ascii_art_test.hew
+import "../applications/ascii_art.hew";
+
+#[test]
+fn comments_and_line_breaks_are_skipped() {
+    let image = parse_ppm("P3 # tiny\n2 1\n# max value next\n255\n0 0 0  255 255 255\n").expect("a valid image parses");
+    assert(image.width == 2 && image.height == 1 && image.max_value == 255);
+    assert(image.rgb == [0, 0, 0, 255, 255, 255]);
+}
+
+#[test]
+fn black_and_white_map_to_the_ends_of_the_ramp() {
+    let image = parse_ppm("P3\n2 1\n255\n0 0 0 255 255 255\n").expect("a valid image parses");
+    assert(render(image) == [" @"]);
+}
+
+#[test]
+fn rows_are_averaged_in_pairs() {
+    // One column, two rows: each character covers a block twice as tall as
+    // it is wide, so the two pixels average to mid-grey.
+    let image = parse_ppm("P3\n1 2\n100\n0 0 0 100 100 100\n").expect("a valid image parses");
+    assert(render(image) == ["="]);
+}
+
+#[test]
+fn malformed_files_are_rejected() {
+    assert(parse_ppm("P6\n1 1\n255\n0 0 0\n").err() == .Some(PpmError.NotP3));
+    assert(parse_ppm("P3x 1 1 255 0 0 0").err() == .Some(PpmError.NotP3));
+    assert(parse_ppm("P3\n1 1\n").err() == .Some(PpmError.MissingHeader));
+    assert(parse_ppm("P3\n1 one\n255\n").err() == .Some(PpmError.BadNumber("one")));
+    assert(parse_ppm("P3\n0 1\n255\n").err() == .Some(PpmError.BadSize { width: 0, height: 1, max_value: 255 }));
+    assert(parse_ppm("P3\n1 1\n255\n0 0\n").err() == .Some(PpmError.WrongPixelCount { expected: 3, found: 2 }));
+    assert(parse_ppm("P3\n1 1\n255\n0 256 0\n").err() == .Some(PpmError.ValueOutOfRange { value: 256, max_value: 255 }));
+}

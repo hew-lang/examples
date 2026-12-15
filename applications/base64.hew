@@ -1,0 +1,128 @@
+// base64.hew — Base64 encoding and decoding, bit by bit
+//
+// Base64 packs every 3 bytes (24 bits) into 4 characters of 6 bits each and
+// pads the last group with `=`. Both directions work on `bytes`, so any data
+// round-trips, not only text. `std.encoding.base64` is the production codec;
+// the tests check this one against it and against the RFC 4648 test vectors.
+//
+// Hew features:
+//   - `bytes`, `to_bytes()` and `utf8.decode` for text and byte conversion
+//   - shifts and masks to move bits between 8-bit and 6-bit groups
+//   - `(0..n).step_by(k)` to walk fixed-size groups
+//   - scalar string indexing: `ALPHABET[i]` and `text[i]` are both O(1)
+//   - a `DecodeError` enum and `fails` for malformed input
+// Run:    hew run applications/base64.hew
+// Output: five strings encoded and decoded, then the error for each of five
+//         malformed inputs
+// Tests:  hew test tests/base64_test.hew
+import std.encoding.utf8;
+
+const ALPHABET: string = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub enum DecodeError {
+    BadLength(i64);
+    BadChar { ch: char; at: i64; }
+    BadPadding { at: i64; }
+}
+
+impl Display for DecodeError {
+    fn fmt(self) -> string {
+        match self {
+            .BadLength(n) => f"length {n} is not a multiple of 4",
+            .BadChar { ch, at } => f"`{ch}` at offset {at} is not a Base64 character",
+            .BadPadding { at } => f"misplaced `=` at offset {at}",
+        }
+    }
+}
+
+impl Error for DecodeError {}
+
+pub fn encode(data: bytes) -> string {
+    var out = "";
+    for i in (0..data.len()).step_by(3) {
+        // Pack up to three bytes into the top of a 24-bit group.
+        let available = data.len() - i;
+        var group = 0;
+        for k in 0..3 {
+            let byte = data.get(i + k) ?? 0;
+            group = group << 8 | byte as i64;
+        }
+        // n input bytes fill n + 1 output characters; `=` pads to four.
+        for k in 0..4 {
+            match k <= available {
+                true => out.push(ALPHABET[group >> (18 - 6 * k) & 0x3F]),
+                false => out.push('='),
+            }
+        }
+    }
+    out
+}
+
+// The 6-bit value of one Base64 character.
+fn sextet(c: char) -> Option<i64> {
+    let code = c as i64;
+    match c {
+        _ if c >= 'A' && c <= 'Z' => .Some(code - 'A' as i64),
+        _ if c >= 'a' && c <= 'z' => .Some(code - 'a' as i64 + 26),
+        _ if c >= '0' && c <= '9' => .Some(code - '0' as i64 + 52),
+        '+' => .Some(62),
+        '/' => .Some(63),
+        _ => .None,
+    }
+}
+
+pub fn decode(text: string) -> bytes fails DecodeError {
+    if text.len() % 4 != 0 {
+        return error .BadLength(text.len());
+    }
+    var out = bytes.new();
+    for i in (0..text.len()).step_by(4) {
+        let last_group = i + 4 == text.len();
+        var group = 0;
+        var padding = 0;
+        for at in i .. i + 4 {
+            let ch = text[at];
+            if ch == '=' {
+                // Only the last one or two characters of the final group may pad.
+                if !last_group || at - i < 2 {
+                    return error .BadPadding { at };
+                }
+                padding += 1;
+                group = group << 6;
+            } else if padding > 0 {
+                return error .BadPadding { at: at - 1 };
+            } else {
+                let .Some(value) = sextet(ch) else {
+                    return error .BadChar { ch, at };
+                };
+                group = group << 6 | value;
+            }
+        }
+        // Four characters carry three bytes, minus one per `=`.
+        for k in 0 .. 3 - padding {
+            out.push((group >> (16 - 8 * k) & 0xFF) as u8);
+        }
+    }
+    out
+}
+
+fn main() {
+    println("=== Base64 ===");
+    for input in ["Man", "Ma", "M", "Hello, World!", "héllo, wörld 🚀"] {
+        let encoded = encode(input.to_bytes());
+        let decoded = decode(encoded) handle e {
+            println(f"  {encoded}: {e}");
+            continue;
+        };
+        let text = utf8.decode(decoded) handle _ { "<not UTF-8>" };
+        println(f"  \"{input}\" -> {encoded} -> \"{text}\"");
+    }
+    println("");
+    println("Malformed input:");
+    for bad in ["Zm9", "Zm9v!A==", "Zg=v", "Zg==Zg==", "=Zg="] {
+        match decode(bad) {
+            .Ok(data) => println(f"  \"{bad}\": decoded {data.len()} bytes"),
+            .Err(e) => println(f"  \"{bad}\": {e}"),
+        }
+    }
+}

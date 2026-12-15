@@ -1,0 +1,43 @@
+// pipeline_test.hew — Tests for actors/pipeline.hew: lines are stored or
+// refused with a typed reason, and a stage that stops answering surfaces as
+// `Unavailable`.
+//
+// Run: hew test tests/pipeline_test.hew
+import "../actors/pipeline.hew";
+
+fn users() -> HashMap<i64, string> {
+    var known: HashMap<i64, string> = HashMap.new();
+    known.insert(17, "ana");
+    known
+}
+
+#[test]
+fn valid_lines_are_stored_in_order() {
+    let store = spawn Store;
+    let parser = spawn Parser { next: spawn Enricher { users: users(), next: store } };
+    assert(parser.ingest("17 login") == .Ok(1));
+    assert(parser.ingest(" 17   logout ") == .Ok(2));
+    let stored = store.records().expect("store is running");
+    assert(stored == [Record { user: "ana", action: "login" }, Record { user: "ana", action: "logout" }]);
+}
+
+#[test]
+fn refusals_pass_back_through_every_stage() {
+    let store = spawn Store;
+    let parser = spawn Parser { next: spawn Enricher { users: users(), next: store } };
+    assert(parser.ingest("17") == .Err(.Failed(.Malformed("expected `<user id> <action>`"))));
+    assert(parser.ingest("x9 login") == .Err(.Failed(.Malformed("user id `x9` is not a number"))));
+    assert(parser.ingest("99 login") == .Err(.Failed(.UnknownUser(99))));
+    assert(store.records().expect("store is running") == []);
+}
+
+#[test]
+fn a_stopped_store_makes_the_line_unavailable() {
+    let store = spawn Store;
+    let parser = spawn Parser { next: spawn Enricher { users: users(), next: store } };
+    stop(store);
+    stopped(store);
+    let .Err(.Failed(.Unavailable(_))) = parser.ingest("17 login") else {
+        panic("a dead store must surface as Unavailable");
+    };
+}

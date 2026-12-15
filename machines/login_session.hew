@@ -1,0 +1,199 @@
+// login_session.hew — A login protocol machine with an audit trail that watches it
+//
+// The `machine` declares a line protocol: greet, log in (three wrong
+// passwords close the session), run commands, quit. Its transition bodies
+// are pure; each one `emit`s the reply the server sends back.
+//
+// The server owns the machine through `watch.observe`: stepping the owner
+// returns the usual step report, and every committed transition also lands
+// on a feed. An audit task subscribes to that feed and turns state changes
+// into security events (failed logins, lockouts, logins, logouts) without
+// touching the session or seeing its replies. Each call to `serve` observes
+// its own copy of the machine, with its own revision sequence, so two
+// sessions never share state.
+//
+// Hew features: `machine` with wildcard sources and `_` targets, an explicit
+//   rule beating a wildcard, `emits`, `std.machine.watch` (owner, feed,
+//   subscription, notices), `fork`/`await` in a `scope`, tuple patterns over
+//   machine states
+// Run:    hew run machines/login_session.hew
+// Output: each session's transcript (`>` input, then the reply), then its
+//   audit trail; `#n` is the feed revision (one per stepped input)
+// Tests:  hew test tests/login_session_test.hew
+import std.machine.watch;
+
+pub machine Protocol {
+    events {
+        Hello { user: string; }
+        Login { accepted: bool; }
+        Command { text: string; }
+        Quit;
+    }
+
+    emits {
+        Reply { text: string; }
+    }
+
+    state Connected;
+    state Greeted { user: string; failures: i64; }
+    state Authenticated { user: string; commands: i64; }
+    state Closed;
+
+    on Hello: Connected => Greeted {
+        emit Reply { text: f"hello {event.user}, please log in" };
+        Greeted { user: event.user, failures: 0 }
+    }
+
+    on Login: Greeted => Authenticated when event.accepted {
+        emit Reply { text: f"welcome, {state.user}" };
+        Authenticated { user: state.user, commands: 0 }
+    }
+
+    // A refused login: the third failure closes the session.
+    on Login: Greeted => _ {
+        if state.failures + 1 >= 3 {
+            emit Reply { text: "too many failures, closing" };
+            Closed
+        } else {
+            emit Reply { text: "wrong password" };
+            Greeted { user: state.user, failures: state.failures + 1 }
+        }
+    }
+
+    on Command: Authenticated => Authenticated {
+        emit Reply { text: f"ok: {event.text} (command {state.commands + 1} for {state.user})" };
+        Authenticated { user: state.user, commands: state.commands + 1 }
+    }
+
+    // A closed session answers nothing.
+    on Command: Closed => Closed;
+    on Quit: Closed => Closed;
+
+    // An explicit cell beats a wildcard, so this covers Command in every
+    // state not named above.
+    on Command: _ => _ {
+        emit Reply { text: "log in first" };
+        state
+    }
+
+    on Quit: _ => Closed {
+        emit Reply { text: "bye" };
+        Closed
+    }
+
+    // Anything not listed above (a second Hello, a Login outside Greeted) is
+    // ignored and leaves the state unchanged.
+    default { state }
+}
+
+const PASSWORD: string = "hunter2";
+
+// Turns one input line into an event, or None if it is not a command.
+pub fn parse(line: string) -> Option<Protocol.Event> {
+    let parts = line.split(" ");
+    let verb = parts.get(0) ?? "";
+    let rest = parts.get(1) ?? "";
+    match verb {
+        "HELLO" => .Some(.Hello { user: rest }),
+        "LOGIN" => .Some(.Login { accepted: rest == PASSWORD }),
+        "CMD" => .Some(.Command { text: rest }),
+        "QUIT" => .Some(.Quit),
+        _ => .None,
+    }
+}
+
+// The security event, if any, behind one committed transition. `input`
+// is the event's name from the notice; QUIT from Greeted also closes the
+// session, so only a refused Login into Closed counts as a lockout.
+pub fn audit_entry(before: Protocol, after: Protocol, input: string) -> Option<string> {
+    match (before, after) {
+        (.Greeted { user, failures: earlier }, .Greeted { failures, .. }) if failures > earlier => .Some(f"failed login {failures} for {user}"),
+        (.Greeted { user, failures }, .Closed) if input == "Login" => .Some(f"{user} locked out after {failures + 1} failed logins"),
+        (.Greeted { user, .. }, .Authenticated { .. }) => .Some(f"{user} logged in"),
+        (.Authenticated { user, commands }, .Closed) => .Some(f"{user} logged out after {commands} command(s)"),
+        _ => .None,
+    }
+}
+
+// Reads the feed until the server closes it. An auditor that fell further
+// behind than the feed's capacity would get a `Lag` rather than a gap.
+pub fn audit(consume updates: watch.Subscription<Protocol>) -> Vec<string> {
+    var previous = updates.initial().state;
+    var entries: Vec<string> = [];
+    loop {
+        match updates.recv() {
+            .Ok(.Some(notice)) => {
+                if let .Some(entry) = audit_entry(previous, notice.state, notice.transition.input) {
+                    entries.push(f"#{notice.revision} {entry}");
+                }
+                previous = notice.state;
+            }
+            .Ok(.None) => break,
+            .Err(lag) => {
+                entries.push(f"audit incomplete: {lag}");
+                break;
+            }
+        }
+    }
+    entries
+}
+
+fn reply_line(outputs: Vec<ProtocolOutput>) -> string {
+    if outputs.is_empty() {
+        return "(no reply)";
+    }
+    outputs.map(|output| match output {
+        .Reply { text } => text,
+    }).join("; ")
+}
+
+// One connection's transcript (each input, then the reply) and the audit
+// trail the watching task collected.
+pub type Session {
+    transcript: Vec<string>;
+    trail: Vec<string>;
+}
+
+// Serves one connection's input lines through an observed machine while a
+// forked auditor reads the feed.
+pub fn serve(lines: Vec<string>) -> Session {
+    if lines.is_empty() {
+        return Session { transcript: [], trail: [] };
+    }
+    let start: Protocol = .Connected;
+    // One notice slot per input line, so the auditor can never lag.
+    let (owner, feed) = watch.observe(start, capacity: lines.len(), subscribers: 1).expect("observe the session");
+    var protocol = owner;
+    let updates = feed.subscribe().expect("subscribe the audit trail");
+    var transcript: Vec<string> = [];
+    let trail = scope {
+        let auditing = fork audit(updates);
+        for line in lines {
+            transcript.push(f"> {line}");
+            let reply = match parse(line) {
+                .Some(event) => reply_line(protocol.step(event).outputs),
+                .None => f"unknown input '{line}'",
+            };
+            transcript.push(f"  {reply}");
+        }
+        protocol.close();
+        await auditing
+    };
+    Session { transcript, trail }
+}
+
+fn show(session: Session) {
+    for line in session.transcript {
+        println(line);
+    }
+    println("audit:");
+    for entry in session.trail {
+        println(f"  {entry}");
+    }
+}
+
+fn main() {
+    show(serve(["CMD status", "HELLO ada", "LOGIN letmein", "LOGIN hunter2", "CMD status", "CMD deploy", "PING", "QUIT", "CMD late"]));
+    println("");
+    show(serve(["HELLO mallory", "LOGIN 1234", "LOGIN admin", "LOGIN password", "CMD shell"]));
+}

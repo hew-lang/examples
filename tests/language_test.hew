@@ -1,0 +1,366 @@
+// language_test.hew — Tests for core language features on their own:
+// enums and exhaustive matching, Option and failing functions, closure
+// captures, records, traits, strings, collections and machines.
+// They import no example; the language/ examples with logic of their own
+// have their own test files.
+//
+// Run: hew test tests/language_test.hew
+import std.sort;
+
+import std.string;
+
+enum Colour {
+    Red;
+    Green;
+    Blue;
+}
+
+type Point {
+    x: i64;
+    y: i64;
+}
+
+fn colour_code(c: Colour) -> i64 {
+    match c {
+        .Red => 0,
+        .Green => 1,
+        .Blue => 2,
+    }
+}
+
+// --- Enums and patterns ---
+#[test]
+fn match_covers_every_variant() {
+    assert(colour_code(.Red) == 0);
+    assert(colour_code(.Green) == 1);
+    assert(colour_code(.Blue) == 2);
+}
+
+#[test]
+fn enums_compare_structurally() {
+    let favourite = Colour.Green;
+    assert(favourite == .Green);
+    assert(favourite != .Blue);
+}
+
+fn bucket(n: i64) -> string {
+    match n {
+        0 => "zero",
+        k if k < 0 => "negative",
+        k if k % 2 == 0 => "even",
+        _ => "odd",
+    }
+}
+
+#[test]
+fn match_guards_pick_the_first_true_arm() {
+    assert(bucket(0) == "zero");
+    assert(bucket(-4) == "negative");
+    assert(bucket(8) == "even");
+    assert(bucket(7) == "odd");
+}
+
+// --- Option ---
+#[test]
+fn option_compares_and_defaults() {
+    let some = Option.Some(42);
+    let none: Option<i64> = .None;
+    assert(some == .Some(42));
+    assert((some ?? -1) == 42);
+    assert((none ?? -1) == -1);
+}
+
+#[test]
+fn option_combinators_transform_and_chain() {
+    // Combinators consume the Option, so each assertion builds its own.
+    assert(Option.Some(4).map(|x| x * 2) == .Some(8));
+    assert(Option.Some(4).and_then(|x| Option.Some(x + 1)) == .Some(5));
+    let none: Option<i64> = .None;
+    assert(none.map(|x| x * 2).is_none());
+    let absent: Option<i64> = .None;
+    assert(absent.ok_or("absent") == .Err("absent"));
+}
+
+fn first_word(text: string) -> Option<string> {
+    let .Some(space) = text.find(" ") else {
+        return .None;
+    };
+    .Some(text[..space])
+}
+
+#[test]
+fn let_else_unwraps_or_leaves() {
+    assert(first_word("hello world") == .Some("hello"));
+    assert(first_word("single").is_none());
+}
+
+// --- Failing functions ---
+enum MathError {
+    DivideByZero;
+}
+
+impl Display for MathError {
+    fn fmt(self) -> string {
+        match self {
+            .DivideByZero => "division by zero",
+        }
+    }
+}
+
+impl Error for MathError {}
+
+fn divide(a: i64, b: i64) -> i64 fails MathError {
+    if b == 0 {
+        return error .DivideByZero;
+    }
+    a / b
+}
+
+fn halve_then_divide(a: i64, b: i64) -> i64 fails MathError {
+    let half = divide(a, 2)?;
+    divide(half, b)?
+}
+
+#[test]
+fn failing_function_returns_a_result() {
+    assert(divide(10, 2) == .Ok(5));
+    assert(divide(10, 0) == .Err(MathError.DivideByZero));
+    assert(f"{MathError.DivideByZero}" == "division by zero");
+}
+
+#[test]
+fn question_mark_propagates_success_and_failure() {
+    assert(halve_then_divide(20, 5) == .Ok(2));
+    assert(halve_then_divide(20, 0) == .Err(MathError.DivideByZero));
+}
+
+#[test]
+fn handle_supplies_a_fallback() {
+    let value = divide(1, 0) handle _ { -1 };
+    assert(value == -1);
+}
+
+enum ReadError {
+    Parse(string.NumberError);
+}
+
+impl Display for ReadError {
+    fn fmt(self) -> string {
+        match self {
+            .Parse(e) => f"not a number: {e}",
+        }
+    }
+}
+
+impl Error for ReadError {}
+
+fn read_number(text: string) -> i64 fails ReadError {
+    text.trim().to_int()?
+}
+
+#[test]
+fn question_mark_converts_into_the_callers_error() {
+    assert(read_number(" 12 ") == .Ok(12));
+    match read_number("1x") {
+        .Err(e) => assert(f"{e}" == "not a number: invalid number literal: `1x`"),
+        .Ok(n) => panic(f"parsed {n}"),
+    }
+}
+
+// --- Closures ---
+#[test]
+fn closures_capture_a_snapshot() {
+    let offset = 10;
+    var a = 3;
+    let shifted = |x: i64| x + offset + a;
+    a = 100;
+    assert(shifted(5) == 18);
+}
+
+#[test]
+fn body_writes_give_a_closure_its_own_state() {
+    let start = 0;
+    var next = || {
+        start += 1;
+        start
+    };
+    assert(next() == 1);
+    assert(next() == 2);
+    assert(start == 0);
+}
+
+// --- Records and traits ---
+#[test]
+fn records_update_with_spread() {
+    let origin = Point { x: 0, y: 0 };
+    let moved = Point { ..origin, x: 3 };
+    assert(moved == Point { x: 3, y: 0 });
+    assert(origin.x == 0);
+}
+
+trait Shape {
+    fn area(self) -> f64;
+    fn doubled(self) -> f64 {
+        self.area() * 2.0
+    }
+}
+
+type Square {
+    side: f64;
+}
+
+type Rect {
+    width: f64;
+    height: f64;
+}
+
+impl Shape for Square {
+    fn area(self) -> f64 {
+        self.side * self.side
+    }
+}
+
+impl Shape for Rect {
+    fn area(self) -> f64 {
+        self.width * self.height
+    }
+    fn doubled(self) -> f64 {
+        0.0
+    }
+}
+
+fn area_of<T: Shape>(shape: T) -> f64 {
+    shape.area()
+}
+
+fn area_of_any(shape: dyn Shape) -> f64 {
+    shape.area()
+}
+
+#[test]
+fn traits_dispatch_statically_and_dynamically() {
+    assert(area_of(Square { side: 3.0 }) == 9.0);
+    assert(area_of_any(Rect { width: 2.0, height: 4.0 }) == 8.0);
+}
+
+#[test]
+fn default_methods_can_be_overridden() {
+    assert(Square { side: 2.0 }.doubled() == 8.0);
+    assert(Rect { width: 2.0, height: 4.0 }.doubled() == 0.0);
+}
+
+// --- Strings ---
+#[test]
+fn strings_index_by_scalar() {
+    let s = "héllo, wörld";
+    assert(s.len() == 12);
+    assert(s.byte_len() == 14);
+    assert(s.get(1) == .Some('é'));
+    assert(s[7..] == "wörld");
+    assert(s.get(3..99).is_none());
+}
+
+#[test]
+fn strings_split_and_trim() {
+    let words = "  two   words ".split(" ").filter(|w| !w.is_empty());
+    assert(words == ["two", "words"]);
+    assert(["a", "b", "c"].join("-") == "a-b-c");
+    assert("  padded ".trim() == "padded");
+}
+
+#[test]
+fn find_returns_a_scalar_position_safe_to_slice() {
+    let line = "ключ=значение";
+    let eq = line.find("=") ?? -1;
+    assert(eq == 4);
+    assert(line[..eq] == "ключ");
+    assert(line[eq + 1..] == "значение");
+}
+
+// --- Collections ---
+#[test]
+fn vec_reads_slices_and_spreads() {
+    let v: Vec<i64> = [10, 20, 30];
+    assert(v.len() == 3);
+    assert(v[2] == 30);
+    assert(v.get(3) == .None);
+    assert(v[1..3] == [20, 30]);
+    assert([..v, 40] == [10, 20, 30, 40]);
+}
+
+#[test]
+fn vec_methods_take_closures() {
+    let v: Vec<i64> = [1, 2, 3, 4];
+    assert(v.map(|x| x * x) == [1, 4, 9, 16]);
+    assert(v.filter(|x| x % 2 == 0) == [2, 4]);
+    assert(v.reduce(|acc, x| acc + x, 0) == 10);
+    assert(v.iter().any(|x| x > 3));
+}
+
+#[test]
+fn sort_returns_a_new_ordered_vec() {
+    let v: Vec<i64> = [5, 3, 8, 1];
+    assert(sort.sort(v) == [1, 3, 5, 8]);
+    assert(sort.sort_by(v, |a, b| a > b) == [8, 5, 3, 1]);
+    assert(v[0] == 5);
+}
+
+#[test]
+fn hashmap_lookup_returns_option() {
+    var m: HashMap<string, i64> = HashMap.new();
+    m.insert("a", 1);
+    m.insert("b", 2);
+    assert(m.len() == 2);
+    assert(m.get("a") == .Some(1));
+    assert(m.get("z") == .None);
+    assert(m.remove("a") == .Some(1));
+    assert(!m.contains_key("a"));
+}
+
+#[test]
+fn hashset_insert_reports_novelty() {
+    var seen: HashSet<string> = HashSet.new();
+    assert(seen.insert("x"));
+    assert(!seen.insert("x"));
+    assert(seen.contains("x"));
+}
+
+#[test]
+fn for_in_iterates_values() {
+    var sum = 0;
+    for x in [1, 2, 3, 4, 5] {
+        sum += x;
+    }
+    assert(sum == 15);
+}
+
+#[test]
+fn reversed_stepped_ranges() {
+    var seen: Vec<i64> = [];
+    for i in (0..=10).rev().step_by(5) {
+        seen.push(i);
+    }
+    assert(seen == [10, 5, 0]);
+}
+
+// --- Machines ---
+machine Toggle {
+    events {
+        Flip;
+    }
+
+    state Off { flips: i64; }
+    state On { flips: i64; }
+
+    on Flip: Off => On { flips: state.flips + 1 }
+    on Flip: On => Off { flips: state.flips + 1 }
+}
+
+#[test]
+fn machine_steps_between_states() {
+    var toggle: Toggle = .Off { flips: 0 };
+    let _ = toggle.step(.Flip).expect("machine event settles within its transition limit");
+    assert(toggle == .On { flips: 1 });
+    let _ = toggle.step(.Flip).expect("machine event settles within its transition limit");
+    assert(toggle == .Off { flips: 2 });
+}

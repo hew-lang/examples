@@ -1,0 +1,56 @@
+// A coin unlocks the turnstile; a push locks it again. Extra coins are
+// refunded, and pushing a locked gate raises an alarm. The caller acts on
+// the outputs, keeping money and sound effects outside the transition table.
+// Run: hew run machines/turnstile.hew
+
+pub machine Turnstile {
+    events {
+        Coin { cents: i64; }
+        Push;
+    }
+    emits {
+        Refund { cents: i64; }
+        Alarm { reason: string; }
+    }
+
+    state Locked;
+    state Unlocked;
+
+    on Coin: Locked => Unlocked;
+    on Push: Unlocked => Locked;
+    on Push: Locked => Locked {
+        emit Alarm { reason: "pushed while locked" };
+        Locked
+    }
+    on Coin: Unlocked => Unlocked {
+        emit Refund { cents: event.cents };
+        Unlocked
+    }
+}
+
+fn event_name(event: Turnstile.Event) -> string {
+    match event {
+        .Coin { cents } => f"Coin({cents}c)",
+        .Push => "Push",
+    }
+}
+
+fn narrate(output: TurnstileOutput) -> string {
+    match output {
+        .Refund { cents } => f"refund {cents}c",
+        .Alarm { reason } => f"alarm: {reason}",
+    }
+}
+
+fn main() {
+    var gate: Turnstile = .Locked;
+    let events: Vec<Turnstile.Event> = [.Coin { cents: 25 }, .Push, .Push, .Coin { cents: 25 }, .Coin { cents: 10 }, .Push];
+    for event in events {
+        let before = gate.state_name();
+        let report = gate.step(event).expect("machine event settles within its transition limit");
+        println(f"{before} --{event_name(event)}--> {gate.state_name()}");
+        for output in report.outputs {
+            println(f"  {narrate(output)}");
+        }
+    }
+}

@@ -1,0 +1,41 @@
+// actors_test.hew — Tests for a language feature no example asserts
+// directly: a cancelled one-shot timer never fires. Each example's own
+// behaviour, including the stale-timer guards, is tested in its own file.
+//
+// Run: hew test tests/actors_test.hew
+// Tests run on a deterministic scheduler; add `--schedules 32` to shuffle
+// the order in which ready actors run.
+
+actor Alarm {
+    var rang: Vec<string> = [];
+    var pending: Option<Timer> = .None;
+
+    receive fn set(label: string, delay: duration) {
+        pending = .Some(mailbox(self, after: delay).ring(label));
+    }
+
+    receive fn cancel() {
+        if let .Some(timer) = pending.take() {
+            timer.cancel();
+        }
+    }
+
+    receive fn ring(label: string) {
+        rang.push(label);
+    }
+
+    receive fn rang() -> Vec<string> {
+        rang
+    }
+}
+
+#[test]
+fn timer_fires_unless_cancelled() {
+    let alarm = spawn Alarm;
+    alarm.set("kept", 10ms).expect("alarm is running");
+    sleep(50ms);
+    alarm.set("cancelled", 10ms).expect("alarm is running");
+    alarm.cancel().expect("alarm is running");
+    sleep(50ms);
+    assert(alarm.rang().expect("alarm is running") == ["kept"]);
+}

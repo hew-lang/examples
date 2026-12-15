@@ -1,0 +1,49 @@
+// parallel_primes_test.hew — Tests for algorithms/parallel_primes.hew
+//
+// Run: hew test tests/parallel_primes_test.hew
+
+import "../algorithms/parallel_primes.hew";
+
+fn count_in(low: i64, high: i64, base: Vec<i64>) -> i64 {
+    let sieve = spawn SegmentSieve { low, high };
+    sieve.count_primes(base).expect("segment sieve is running").primes
+}
+
+#[test]
+fn small_primes_lists_the_primes_below_its_limit() {
+    assert(small_primes(30) == [2, 3, 5, 7, 11, 13, 17, 19, 23, 29]);
+}
+
+// Each segment's count matches the primes the plain sieve finds in the same
+// range, including segments that start at 0 and 1, which are not prime.
+#[test]
+fn segments_agree_with_the_plain_sieve() {
+    let limit = 5000;
+    let base = small_primes(72);
+    let all = small_primes(limit);
+    for (low, high) in [(0, 1), (0, 100), (1, 2), (2, 3), (97, 98), (100, 1000), (1000, limit)] {
+        let expected = all.filter(|p| low <= p && p < high).len();
+        assert(count_in(low, high, base) == expected);
+    }
+}
+
+// However the range is split, the segments run from 0 to the limit and their
+// counts add up to the same total.
+#[test]
+fn any_split_gives_the_same_total() {
+    let limit = 10000;
+    let base = small_primes(101);
+    for workers in [1, 3, 4, 7] {
+        let segments = count_segments(limit, workers, base);
+        assert(segments[0].low == 0);
+        assert(segments[segments.len() - 1].high == limit);
+        for i in 1..segments.len() {
+            assert(segments[i].low == segments[i - 1].high);
+        }
+        var total = 0;
+        for segment in segments {
+            total += segment.primes;
+        }
+        assert(total == 1229);
+    }
+}

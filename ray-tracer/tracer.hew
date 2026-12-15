@@ -1,0 +1,442 @@
+// tracer.hew — A path tracer that renders rows in parallel with actors
+//
+// Renders three spheres (diffuse, glass and gold metal) on a large ground
+// sphere, with anti-aliasing and recursive bounces, and writes the image as a
+// plain-text PPM (P3) to stdout. Every row seeds its own `random.Rng` with the
+// row number, so the image is the same no matter which worker renders which
+// row. ray-server.hew in this directory imports `Frame`, `RenderPool` and
+// `render_rows` from here and serves the same images over TCP.
+//
+// Hew features:
+//   - records with inherent methods (`Vec3`, `Ray`, `Camera`)
+//   - an enum with record variants for materials, dispatched with `match`
+//   - a trait (`Hittable`) implemented by a sphere and by the whole scene
+//   - `Option` for "the ray missed" and "the ray was absorbed"
+//   - `Display` for formatting a pixel
+//   - a supervised actor pool: `simple_one_for_one` restarts a worker that
+//     crashes, and the pool's members are addressed by index
+//   - a generator that queues every row with `fork` and yields the rows back
+//     in order as they finish, failing with the worker's `ActorError`
+//   - `pub` items that another file imports as a module
+// Run:    hew run ray-tracer/tracer.hew > output.ppm
+// Output: a 400x225 PPM image on stdout
+import std.math;
+
+import std.random;
+
+const IMAGE_WIDTH: i64 = 400;
+
+const IMAGE_HEIGHT: i64 = 225;
+
+const SAMPLES_PER_PIXEL: i64 = 10;
+
+const WORKERS: i64 = 4;
+
+const MAX_DEPTH: i64 = 50;
+
+// Hits closer than this are the surface the ray just left ("shadow acne").
+const T_MIN: f64 = 0.001;
+
+const T_MAX: f64 = 1.0e9;
+
+// ── Vectors ───────────────────────────────────────────────────────────
+// One type serves as point, direction and colour (x, y, z = r, g, b). Hew has
+// no operator overloading, so the arithmetic is spelled as methods.
+type Vec3 {
+    x: f64;
+    y: f64;
+    z: f64;
+}
+
+impl Vec3 {
+    fn new(x: f64, y: f64, z: f64) -> Vec3 {
+        Vec3 { x, y, z }
+    }
+
+    fn zero() -> Vec3 {
+        Vec3.new(0.0, 0.0, 0.0)
+    }
+
+    fn one() -> Vec3 {
+        Vec3.new(1.0, 1.0, 1.0)
+    }
+
+    fn add(self, other: Vec3) -> Vec3 {
+        Vec3 { x: self.x + other.x, y: self.y + other.y, z: self.z + other.z }
+    }
+
+    fn sub(self, other: Vec3) -> Vec3 {
+        Vec3 { x: self.x - other.x, y: self.y - other.y, z: self.z - other.z }
+    }
+
+    fn scale(self, t: f64) -> Vec3 {
+        Vec3 { x: self.x * t, y: self.y * t, z: self.z * t }
+    }
+
+    // Component-wise product: how a surface tints the light it reflects.
+    fn mul(self, other: Vec3) -> Vec3 {
+        Vec3 { x: self.x * other.x, y: self.y * other.y, z: self.z * other.z }
+    }
+
+    fn neg(self) -> Vec3 {
+        Vec3 { x: -self.x, y: -self.y, z: -self.z }
+    }
+
+    fn dot(self, other: Vec3) -> f64 {
+        self.x * other.x + self.y * other.y + self.z * other.z
+    }
+
+    fn cross(self, other: Vec3) -> Vec3 {
+        Vec3 { x: self.y * other.z - self.z * other.y, y: self.z * other.x - self.x * other.z, z: self.x * other.y - self.y * other.x }
+    }
+
+    fn length_squared(self) -> f64 {
+        self.dot(self)
+    }
+
+    fn unit(self) -> Vec3 {
+        let len = math.sqrt(self.length_squared());
+        if len < 0.00001 { Vec3.new(0.0, 1.0, 0.0) } else { self.scale(1.0 / len) }
+    }
+
+    fn reflect(self, normal: Vec3) -> Vec3 {
+        self.sub(normal.scale(2.0 * self.dot(normal)))
+    }
+
+    // Snell's law; `self` and `normal` are unit vectors.
+    fn refract(self, normal: Vec3, eta_ratio: f64) -> Vec3 {
+        let cos_theta = math.min(self.neg().dot(normal), 1.0);
+        let perpendicular = self.add(normal.scale(cos_theta)).scale(eta_ratio);
+        let parallel = normal.scale(-math.sqrt(math.abs(1.0 - perpendicular.length_squared())));
+        perpendicular.add(parallel)
+    }
+}
+
+// A seeded random stream. `Rng` is a value, so a function that takes one only
+// advances its own copy; the sampling code is methods that take `var self` and
+// advance the caller's stream.
+type Sampler {
+    rng: random.Rng;
+}
+
+impl Sampler {
+    fn new(seed: i64) -> Sampler {
+        Sampler { rng: random.Rng.new(seed) }
+    }
+
+    fn unit(var self) -> f64 {
+        self.rng.next_f64()
+    }
+
+    fn in_unit_sphere(var self) -> Vec3 {
+        loop {
+            let p = Vec3.new(self.unit() * 2.0 - 1.0, self.unit() * 2.0 - 1.0, self.unit() * 2.0 - 1.0);
+            if p.length_squared() < 1.0 {
+                return p;
+            }
+        }
+    }
+}
+
+// ── Rays, materials and hits ──────────────────────────────────────────
+type Ray {
+    origin: Vec3;
+    direction: Vec3;
+}
+
+impl Ray {
+    fn at(self, t: f64) -> Vec3 {
+        self.origin.add(self.direction.scale(t))
+    }
+}
+
+enum Material {
+    Diffuse { albedo: Vec3; }
+    Metal { albedo: Vec3; fuzz: f64; }
+    Glass { refraction_index: f64; }
+}
+
+type Hit {
+    t: f64;
+    point: Vec3;
+    // Always faces against the incoming ray; `front` says whether the ray
+    // arrived from outside the surface.
+    normal: Vec3;
+    front: bool;
+    material: Material;
+}
+
+impl Hit {
+    // The ray that leaves this surface heading in `direction`.
+    fn ray(self, direction: Vec3) -> Ray {
+        Ray { origin: self.point, direction }
+    }
+}
+
+// A ray leaving a surface, and the colour the surface multiplies it by.
+type Bounce {
+    ray: Ray;
+    attenuation: Vec3;
+}
+
+// Schlick's approximation of how much light glass reflects at an angle.
+fn reflectance(cosine: f64, refraction_index: f64) -> f64 {
+    let r0 = (1.0 - refraction_index) / (1.0 + refraction_index);
+    let r0_squared = r0 * r0;
+    r0_squared + (1.0 - r0_squared) * math.powi(1.0 - cosine, 5)
+}
+
+impl Sampler {
+    // Returns `None` when the surface absorbs the ray.
+    fn scatter(var self, ray: Ray, hit: Hit) -> Option<Bounce> {
+        match hit.material {
+            .Diffuse { albedo } => {
+                let direction = hit.normal.add(self.in_unit_sphere().unit());
+                .Some(Bounce { ray: hit.ray(direction), attenuation: albedo })
+            }
+            .Metal { albedo, fuzz } => {
+                let reflected = ray.direction.unit().reflect(hit.normal);
+                let direction = reflected.add(self.in_unit_sphere().scale(fuzz));
+                if direction.dot(hit.normal) > 0.0 {
+                    .Some(Bounce { ray: hit.ray(direction), attenuation: albedo })
+                } else {
+                    .None
+                }
+            }
+            .Glass { refraction_index } => {
+                let ratio = if hit.front { 1.0 / refraction_index } else { refraction_index };
+                let unit_direction = ray.direction.unit();
+                let cos_theta = math.min(unit_direction.neg().dot(hit.normal), 1.0);
+                let sin_theta = math.sqrt(1.0 - cos_theta * cos_theta);
+                let must_reflect = ratio * sin_theta > 1.0;
+                let direction = if must_reflect || reflectance(cos_theta, ratio) > self.unit() {
+                    unit_direction.reflect(hit.normal)
+                } else {
+                    unit_direction.refract(hit.normal, ratio)
+                };
+                .Some(Bounce { ray: hit.ray(direction), attenuation: Vec3.one() })
+            }
+        }
+    }
+
+    fn ray_colour(var self, ray: Ray, scene: Scene, depth: i64) -> Vec3 {
+        if depth <= 0 {
+            return Vec3.zero();
+        }
+        match scene.hit(ray, T_MIN, T_MAX) {
+            .Some(hit) => match self.scatter(ray, hit) {
+                .Some(bounce) => bounce.attenuation.mul(self.ray_colour(bounce.ray, scene, depth - 1)),
+                .None => Vec3.zero(),
+            }
+            .None => {
+                // Sky: blend white into light blue from the horizon up.
+                let t = 0.5 * (ray.direction.unit().y + 1.0);
+                Vec3.one().scale(1.0 - t).add(Vec3.new(0.5, 0.7, 1.0).scale(t))
+            }
+        }
+    }
+}
+
+// ── Geometry ──────────────────────────────────────────────────────────
+trait Hittable {
+    // The nearest hit with `t` in [t_min, t_max], if any.
+    fn hit(self, ray: Ray, t_min: f64, t_max: f64) -> Option<Hit>;
+}
+
+type Sphere {
+    centre: Vec3;
+    radius: f64;
+    material: Material;
+}
+
+impl Hittable for Sphere {
+    fn hit(self, ray: Ray, t_min: f64, t_max: f64) -> Option<Hit> {
+        let oc = ray.origin.sub(self.centre);
+        let a = ray.direction.length_squared();
+        let half_b = oc.dot(ray.direction);
+        let c = oc.length_squared() - self.radius * self.radius;
+        let discriminant = half_b * half_b - a * c;
+        if discriminant < 0.0 {
+            return .None;
+        }
+        let root = math.sqrt(discriminant);
+        let near = (-half_b - root) / a;
+        let far = (-half_b + root) / a;
+        let t = if near >= t_min && near <= t_max {
+            near
+        } else if far >= t_min && far <= t_max {
+            far
+        } else {
+            return .None;
+        };
+        let point = ray.at(t);
+        let outward = point.sub(self.centre).scale(1.0 / self.radius);
+        let front = ray.direction.dot(outward) < 0.0;
+        let normal = if front { outward } else { outward.neg() };
+        .Some(Hit { t, point, normal, front, material: self.material })
+    }
+}
+
+type Scene {
+    spheres: Vec<Sphere>;
+}
+
+impl Hittable for Scene {
+    fn hit(self, ray: Ray, t_min: f64, t_max: f64) -> Option<Hit> {
+        var nearest: Option<Hit> = .None;
+        var limit = t_max;
+        for sphere in self.spheres {
+            if let .Some(hit) = sphere.hit(ray, t_min, limit) {
+                limit = hit.t;
+                nearest = .Some(hit);
+            }
+        }
+        nearest
+    }
+}
+
+fn build_scene() -> Scene {
+    Scene { spheres: [
+        // Ground: a very large diffuse sphere.
+        Sphere { centre: Vec3.new(0.0, -100.5, -1.0), radius: 100.0, material: .Diffuse { albedo: Vec3.new(0.5, 0.5, 0.5) } },
+        Sphere { centre: Vec3.new(0.0, 0.0, -1.0), radius: 0.5, material: .Diffuse { albedo: Vec3.new(0.7, 0.3, 0.3) } },
+        Sphere { centre: Vec3.new(-1.0, 0.0, -1.0), radius: 0.5, material: .Glass { refraction_index: 1.5 } },
+        Sphere { centre: Vec3.new(1.0, 0.0, -1.0), radius: 0.5, material: .Metal { albedo: Vec3.new(0.8, 0.6, 0.2), fuzz: 0.1 } },
+    ] }
+}
+
+// ── Camera ────────────────────────────────────────────────────────────
+type Camera {
+    origin: Vec3;
+    lower_left: Vec3;
+    horizontal: Vec3;
+    vertical: Vec3;
+}
+
+impl Camera {
+    // `vfov` is the vertical field of view in degrees.
+    fn new(look_from: Vec3, look_at: Vec3, up: Vec3, vfov: f64, aspect: f64) -> Camera {
+        let half_height = math.tan(vfov * math.pi() / 360.0);
+        let viewport_height = 2.0 * half_height;
+        let viewport_width = aspect * viewport_height;
+        let w = look_from.sub(look_at).unit();
+        let u = up.cross(w).unit();
+        let v = w.cross(u);
+        let horizontal = u.scale(viewport_width);
+        let vertical = v.scale(viewport_height);
+        let lower_left = look_from.sub(horizontal.scale(0.5)).sub(vertical.scale(0.5)).sub(w);
+        Camera { origin: look_from, lower_left, horizontal, vertical }
+    }
+
+    // The ray through viewport coordinates (s, t), each in [0, 1].
+    fn ray(self, s: f64, t: f64) -> Ray {
+        let target = self.lower_left.add(self.horizontal.scale(s)).add(self.vertical.scale(t));
+        Ray { origin: self.origin, direction: target.sub(self.origin) }
+    }
+}
+
+// ── Output ────────────────────────────────────────────────────────────
+type Rgb {
+    r: i64;
+    g: i64;
+    b: i64;
+}
+
+impl Rgb {
+    // Average the samples, gamma-correct (gamma 2) and scale to 0..255.
+    fn from_samples(sum: Vec3, samples: i64) -> Rgb {
+        let scale = 1.0 / samples as f64;
+        Rgb { r: channel(sum.x * scale), g: channel(sum.y * scale), b: channel(sum.z * scale) }
+    }
+}
+
+fn channel(linear: f64) -> i64 {
+    math.min(math.max(math.sqrt(linear) * 256.0, 0.0), 255.0) as i64
+}
+
+impl Display for Rgb {
+    fn fmt(self) -> string {
+        f"{self.r} {self.g} {self.b}"
+    }
+}
+
+// ── Rendering ─────────────────────────────────────────────────────────
+// What to render: the image size, samples per pixel, and a camera framed for
+// that aspect ratio.
+pub type Frame {
+    width: i64;
+    height: i64;
+    samples: i64;
+    camera: Camera;
+}
+
+impl Frame {
+    pub fn new(width: i64, height: i64, samples: i64) -> Frame {
+        let aspect = width as f64 / height as f64;
+        let camera = Camera.new(Vec3.new(3.0, 3.0, 2.0), Vec3.new(0.0, 0.0, -1.0), Vec3.new(0.0, 1.0, 0.0), 30.0, aspect);
+        Frame { width, height, samples, camera }
+    }
+
+    // The PPM header that comes before the rows.
+    pub fn header(self) -> string {
+        f"P3\n{self.width} {self.height}\n255\n"
+    }
+}
+
+// One worker renders whole rows. Each worker builds its own scene, so workers
+// share nothing and need no locks, and a restarted worker starts clean. Every
+// row seeds its own generator, so a row's pixels do not depend on which worker
+// renders it or in what order.
+pub actor RowRenderer {
+    let scene: Scene = build_scene();
+
+    // Returns the row's pixels as PPM lines. Row 0 is the top of the image.
+    receive fn render(frame: Frame, row: i64) -> string {
+        var sampler = Sampler.new(row);
+        let y = (frame.height - 1 - row) as f64;
+        var lines = "";
+        for x in 0..frame.width {
+            var sum = Vec3.zero();
+            for _ in 0..frame.samples {
+                let s = (x as f64 + sampler.unit()) / (frame.width - 1) as f64;
+                let t = (y + sampler.unit()) / (frame.height - 1) as f64;
+                sum = sum.add(sampler.ray_colour(frame.camera.ray(s, t), scene, MAX_DEPTH));
+            }
+            lines += f"{Rgb.from_samples(sum, frame.samples)}\n";
+        }
+        lines
+    }
+}
+
+// A fixed pool of interchangeable row renderers. A worker that crashes fails
+// the render in progress, and the supervisor replaces it for later renders.
+pub supervisor RenderPool {
+    strategy: simple_one_for_one;
+    intensity: 5 within 10s;
+    pool workers: RowRenderer count: WORKERS;
+}
+
+// The rows of `frame`, top to bottom. Every row is queued at once, spread over
+// the pool; awaiting them in order yields each row as soon as it and the rows
+// above it are done, while the pool keeps working on the rest.
+pub gen fn render_rows(pool: RenderPool, frame: Frame) -> string fails ActorError<Never> {
+    let workers = pool.workers;
+    var rows = [fork workers[0].render(frame, 0)];
+    for row in 1..frame.height {
+        rows.push(fork workers[row % workers.len()].render(frame, row));
+    }
+    for row in rows.into_iter() {
+        yield (await row)?;
+    }
+}
+
+fn main() fails ActorError<Never> {
+    let frame = Frame.new(IMAGE_WIDTH, IMAGE_HEIGHT, SAMPLES_PER_PIXEL);
+    let pool = spawn RenderPool;
+    print(frame.header());
+    for row in render_rows(pool, frame) {
+        print(row?);
+    }
+    stop(pool);
+    stopped(pool);
+}

@@ -1,0 +1,80 @@
+// macros.hew — Declarative macros: `macro name { (pattern) => ... }`
+//
+// Macros expand before type checking, so the result is ordinary, fully
+// checked Hew. Prefer a function unless you need to generate declarations or
+// splice code into control flow. `hew tool expand language/macros.hew`
+// prints the expanded program.
+//
+// Hew features:
+//   - an expression macro (`=> expr { ... }`) invoked as `name!(...)`
+//   - repetition: `$($x:expr),*` matches a comma-separated list
+//   - several rules in one macro, tried in order, and a macro that calls itself
+//   - an items macro (`=> items { ... }`) that generates declarations
+//   - hygiene: names introduced by a macro cannot clash with the caller's
+//   - an attribute macro wrapping a function: `#[traced("label")]`
+// Run:    hew run language/macros.hew
+import std.math;
+
+/// Expression macro: arguments are spliced as syntax, so `square!(1 + 2)`
+/// is `(1 + 2) * (1 + 2)`, not `1 + 2 * 1 + 2`.
+macro square {
+    ($x:expr) => expr { $x * $x }
+}
+/// Repetition: one `total += ...;` per argument. `total` is the macro's own
+/// local and never collides with a `total` at the call site.
+macro sum {
+    ($($value:expr),*) => expr {
+        {
+            var total = 0;
+            $(total += $value;)*
+            total
+        }
+    }
+}
+/// Two rules, tried in order: one argument is its own maximum; otherwise
+/// compare the first argument with the maximum of the rest.
+macro largest {
+    ($x:expr) => expr { $x }
+    ($x:expr, $($rest:expr),+) => expr { math.max($x, largest!($($rest),+)) }
+}
+/// Items macro: declares a newtype and its constructor in one line.
+macro id_type {
+    ($name:ident, $make:ident) => items {
+        type $name {
+            value: i64;
+        }
+        fn $make(value: i64) -> $name {
+            $name { value }
+        }
+    }
+}
+
+id_type!(UserId, user_id)
+
+id_type!(OrderId, order_id)
+/// Attribute macro: rewrites the function it is attached to.
+macro traced {
+    #[($label:literal)] $f:fn => items {
+        $f.vis fn $f.name $f.generics ($f.params) $f.ret $f.where {
+            println(f"  -> entering {$label}");
+            $f.body
+        }
+    }
+}
+
+#[traced("checkout")]
+fn checkout(user: UserId, order: OrderId) -> string {
+    f"user {user.value} placed order {order.value}"
+}
+
+fn main() {
+    println(f"square!(1 + 2) = {square!(1 + 2)}");
+    let total = 1000; // untouched by the macro's own `total`
+    println(f"sum!(1, 2, 3, 4) = {sum!(1, 2, 3, 4)}, caller's total still {total}");
+    println(f"largest!(3, 9, 4) = {largest!(3, 9, 4)}");
+
+    // UserId and OrderId are distinct types, so they cannot be swapped.
+    let user = user_id(7);
+    let order = order_id(42);
+    println(checkout(user, order));
+}

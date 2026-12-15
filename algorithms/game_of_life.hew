@@ -1,0 +1,128 @@
+// game_of_life.hew — Conway's Game of Life
+//
+// An R-pentomino evolves on a 40x20 grid under the B3/S23 rules: a dead
+// cell with exactly three live neighbours is born, and a live cell with two
+// or three survives. The edges wrap around, so the grid is a torus. Five
+// live cells grow into a sprawling population within fifty generations.
+//
+// Hew features: a record wrapping a row-major `Vec<bool>` built with a
+//   repeat literal, inherent methods, range slices, `impl Display`, the rules
+//   as one tuple `match`, and an endless `gen fn` of generations consumed
+//   with `iter.take` and `iter.enumerate`.
+// Run: hew run algorithms/game_of_life.hew
+// Output: the grid at a few chosen generations, with its population.
+// Tests: hew test tests/game_of_life_test.hew
+
+import std.iter;
+
+pub const WIDTH: i64 = 40;
+
+pub const HEIGHT: i64 = 20;
+
+const GENERATIONS: i64 = 50;
+
+// Cells in row-major order: row `r` is `cells[r * WIDTH .. (r + 1) * WIDTH]`.
+pub type Grid {
+    cells: Vec<bool>;
+}
+
+impl Grid {
+    package fn empty() -> Grid {
+        Grid { cells: [false; WIDTH * HEIGHT] }
+    }
+
+    // Where (row, col) lives in `cells`. Both wrap, so (-1, -1) is the
+    // bottom-right corner.
+    fn index(row: i64, col: i64) -> i64 {
+        (row % HEIGHT + HEIGHT) % HEIGHT * WIDTH + (col % WIDTH + WIDTH) % WIDTH
+    }
+
+    fn alive(self, row: i64, col: i64) -> bool {
+        self.cells[Grid.index(row, col)]
+    }
+
+    package fn set_alive(var self, row: i64, col: i64) {
+        self.cells[Grid.index(row, col)] = true;
+    }
+
+    fn live_neighbours(self, row: i64, col: i64) -> i64 {
+        var count = 0;
+        for dr in -1..=1 {
+            for dc in -1..=1 {
+                if (dr != 0 || dc != 0) && self.alive(row + dr, col + dc) {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    package fn next(self) -> Grid {
+        var cells = [false; WIDTH * HEIGHT];
+        for row in 0..HEIGHT {
+            for col in 0..WIDTH {
+                cells[row * WIDTH + col] = match (self.alive(row, col), self.live_neighbours(row, col)) {
+                    (true, 2) | (_, 3) => true,
+                    _ => false,
+                };
+            }
+        }
+        Grid { cells }
+    }
+
+    package fn population(self) -> i64 {
+        self.cells.filter(|alive| alive).len()
+    }
+}
+
+impl Display for Grid {
+    fn fmt(self) -> string {
+        var rows: Vec<string> = [];
+        for row in 0..HEIGHT {
+            let cells = self.cells[row * WIDTH .. (row + 1) * WIDTH];
+            rows.push(cells.map(|alive| glyph(alive)).join(""));
+        }
+        rows.join("\n")
+    }
+}
+
+fn glyph(alive: bool) -> string {
+    match alive {
+        true => "#",
+        false => ".",
+    }
+}
+
+// Every generation from `seed` onwards, without end.
+gen fn evolve(seed: Grid) -> Grid {
+    var grid = seed;
+    loop {
+        yield grid;
+        grid = grid.next();
+    }
+}
+
+// The R-pentomino, centred:
+//   .##
+//   ##.
+//   .#.
+fn r_pentomino() -> Grid {
+    var grid = Grid.empty();
+    let (cy, cx) = (HEIGHT / 2, WIDTH / 2);
+    for (row, col) in [(cy - 1, cx), (cy - 1, cx + 1), (cy, cx - 1), (cy, cx), (cy + 1, cx)] {
+        grid.set_alive(row, col);
+    }
+    grid
+}
+
+fn main() {
+    println("=== Game of Life ===");
+    let shown = [0, 1, 2, 10, 30, GENERATIONS];
+    for (generation, grid) in iter.enumerate(iter.take(evolve(r_pentomino()), GENERATIONS + 1)) {
+        if shown.contains(generation) {
+            println("");
+            println(f"Generation {generation}, population {grid.population()}");
+            println(f"{grid}");
+        }
+    }
+}

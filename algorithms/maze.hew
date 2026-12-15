@@ -1,0 +1,176 @@
+// maze.hew — Generate a maze by depth-first backtracking, then solve it
+//
+// Generation starts in a corner of a solid grid and repeatedly knocks
+// through to a random unvisited cell two steps away; when every neighbour
+// has been visited, it backs up along the path. An explicit stack replaces
+// recursion, and a fixed seed makes the maze identical on every run.
+// A breadth-first search then finds the shortest route from S to E, which
+// the final drawing marks with dots.
+//
+// Hew features: records with inherent methods, a 2-D `Vec` built with a
+//   repeat literal and updated with `grid[r][c] = ..`, `Option` for "no move
+//   left" and "no route", `while let` over a stack, a `HashMap` of
+//   predecessors for the search, and `std.random`.
+// Run: hew run algorithms/maze.hew
+// Output: the bare maze, then the same maze with the shortest route marked.
+// Tests: hew test tests/maze_test.hew
+
+import std.random;
+
+import std.sort;
+
+const WIDTH: i64 = 21;
+
+const HEIGHT: i64 = 21;
+
+pub type Cell {
+    row: i64;
+    col: i64;
+}
+
+impl Cell {
+    fn offset(self, delta: (i64, i64)) -> Cell {
+        Cell { row: self.row + delta.0, col: self.col + delta.1 }
+    }
+}
+
+// Up, right, down, left.
+fn directions() -> Vec<(i64, i64)> {
+    [(-1, 0), (0, 1), (1, 0), (0, -1)]
+}
+
+pub type Maze {
+    walls: Vec<Vec<bool>>;
+}
+
+impl Maze {
+    fn solid() -> Maze {
+        Maze { walls: [[true; WIDTH]; HEIGHT] }
+    }
+
+    package fn is_wall(self, cell: Cell) -> bool {
+        self.walls[cell.row][cell.col]
+    }
+
+    fn is_inside(self, cell: Cell) -> bool {
+        cell.row > 0 && cell.row < HEIGHT - 1 && cell.col > 0 && cell.col < WIDTH - 1
+    }
+
+    fn carve(var self, cell: Cell) {
+        self.walls[cell.row][cell.col] = false;
+    }
+}
+
+pub fn start() -> Cell {
+    Cell { row: 1, col: 1 }
+}
+
+pub fn goal() -> Cell {
+    Cell { row: HEIGHT - 2, col: WIDTH - 2 }
+}
+
+// A random unvisited cell two steps from `here`, and the wall between them.
+// Moving two at a time keeps a wall between neighbouring passages.
+fn next_step(maze: Maze, here: Cell) -> Option<(Cell, Cell)> {
+    var choices: Vec<(Cell, Cell)> = [];
+    for (dr, dc) in directions() {
+        let next = here.offset((2 * dr, 2 * dc));
+        if maze.is_inside(next) && maze.is_wall(next) {
+            choices.push((here.offset((dr, dc)), next));
+        }
+    }
+    if choices.is_empty() {
+        return .None;
+    }
+    .Some(choices[random.randint(0, choices.len()).expect("non-empty candidate list")])
+}
+
+pub fn generate() -> Maze {
+    var maze = Maze.solid();
+    maze.carve(start());
+    var path = [start()];
+    while let .Some(here) = path.get(path.len() - 1) {
+        match next_step(maze, here) {
+            .Some((wall, next)) => {
+                maze.carve(wall);
+                maze.carve(next);
+                path.push(next);
+            }
+            .None => {
+                let _ = path.pop();
+            }
+        }
+    }
+    maze
+}
+
+// The shortest route from start to goal, both ends included.
+pub fn solve(maze: Maze) -> Option<Vec<Cell>> {
+    // Where each reached cell was entered from; the start has no entry.
+    var came_from: HashMap<Cell, Cell> = HashMap.new();
+    var queue = [start()];
+    var head = 0;
+    while head < queue.len() && queue[head] != goal() {
+        let here = queue[head];
+        head += 1;
+        for delta in directions() {
+            let next = here.offset(delta);
+            if !maze.is_wall(next) && next != start() && !came_from.contains_key(next) {
+                came_from.insert(next, here);
+                queue.push(next);
+            }
+        }
+    }
+    if head == queue.len() {
+        return .None;
+    }
+    // Walk back from the goal, then turn the route around.
+    var route = [goal()];
+    while let .Some(previous) = came_from.get(route[route.len() - 1]) {
+        route.push(previous);
+    }
+    .Some(sort.reverse(route))
+}
+
+fn glyph(maze: Maze, route: HashSet<Cell>, cell: Cell) -> string {
+    if cell == start() {
+        "S"
+    } else if cell == goal() {
+        "E"
+    } else if maze.is_wall(cell) {
+        "#"
+    } else if route.contains(cell) {
+        "."
+    } else {
+        " "
+    }
+}
+
+fn draw(maze: Maze, cells: Vec<Cell>) {
+    var route: HashSet<Cell> = HashSet.new();
+    for cell in cells {
+        route.insert(cell);
+    }
+    for row in 0..HEIGHT {
+        var line = "";
+        for col in 0..WIDTH {
+            line += glyph(maze, route, Cell { row, col });
+        }
+        println(line);
+    }
+}
+
+fn main() {
+    println("=== Maze Generator ===");
+    random.seed(42);
+    let maze = generate();
+    draw(maze, []);
+    println("");
+    match solve(maze) {
+        .Some(route) => {
+            println(f"Shortest route: {route.len() - 1} steps");
+            draw(maze, route);
+        }
+        .None => println("No route from S to E."),
+    }
+}

@@ -1,0 +1,190 @@
+// fft.hew — Radix-2 Cooley–Tukey fast Fourier transform
+//
+// Sample a signal made of two sine waves, transform it, and find the two
+// strongest frequency bins: they are exactly the input frequencies. The
+// transform reorders the samples by bit-reversed index, then combines pairs
+// in log2(N) rounds of "butterflies". A length that is not a power of two
+// is an error, not a crash.
+//
+// Hew features: a `Complex` record with inherent methods, `fails` with an
+//   error enum that implements `Display` and `Error`, in-place updates of a
+//   `Vec` of records, strided ranges, bit manipulation, and `sort.sort_by`.
+// Run: hew run algorithms/fft.hew
+// Tests: hew test tests/fft_test.hew
+
+import std.math;
+
+import std.sort;
+
+const SAMPLES: i64 = 64;
+
+pub type Complex {
+    re: f64;
+    im: f64;
+}
+
+impl Complex {
+    // The point on the unit circle at `angle` radians.
+    fn unit(angle: f64) -> Complex {
+        Complex { re: math.cos(angle), im: math.sin(angle) }
+    }
+
+    fn plus(self, other: Complex) -> Complex {
+        Complex { re: self.re + other.re, im: self.im + other.im }
+    }
+
+    fn minus(self, other: Complex) -> Complex {
+        Complex { re: self.re - other.re, im: self.im - other.im }
+    }
+
+    fn times(self, other: Complex) -> Complex {
+        Complex { re: self.re * other.re - self.im * other.im, im: self.re * other.im + self.im * other.re }
+    }
+
+    fn conjugate(self) -> Complex {
+        Complex { re: self.re, im: -self.im }
+    }
+
+    fn magnitude(self) -> f64 {
+        math.hypot(self.re, self.im)
+    }
+}
+
+pub enum FftError {
+    NotPowerOfTwo(i64);
+}
+
+impl Display for FftError {
+    fn fmt(self) -> string {
+        match self {
+            .NotPowerOfTwo(len) => f"cannot transform {len} samples: the length must be a power of two",
+        }
+    }
+}
+
+impl Error for FftError {}
+
+// Reverse the lowest `bits` bits of `x`: with 3 bits, 0b001 becomes 0b100.
+pub fn bit_reverse(x: i64, bits: i64) -> i64 {
+    var result = 0;
+    var rest = x;
+    for _ in 0..bits {
+        result = result << 1 | rest & 1;
+        rest = rest >> 1;
+    }
+    result
+}
+
+// The discrete Fourier transform of `samples`. Bin k of the result holds
+// the strength and phase of the component that completes k cycles over the
+// whole signal.
+pub fn fft(var samples: Vec<Complex>) -> Vec<Complex> fails FftError {
+    let n = samples.len();
+    if n == 0 || n & (n - 1) != 0 {
+        return error .NotPowerOfTwo(n);
+    }
+    let bits = n.trailing_zeros() as i64;
+    for i in 0..n {
+        let j = bit_reverse(i, bits);
+        if i < j {
+            let held = samples[i];
+            samples[i] = samples[j];
+            samples[j] = held;
+        }
+    }
+    for stage in 1..=bits {
+        let size = 1 << stage;
+        let half = size / 2;
+        let angle = -2.0 * math.pi() / size as f64;
+        for start in (0..n).step_by(size) {
+            for k in 0..half {
+                let twiddle = Complex.unit(angle * k as f64);
+                let even = samples[start + k];
+                let odd = twiddle.times(samples[start + k + half]);
+                samples[start + k] = even.plus(odd);
+                samples[start + k + half] = even.minus(odd);
+            }
+        }
+    }
+    samples
+}
+
+// Undo `fft`: conjugating before and after a forward transform, then
+// dividing by the length, runs it backwards.
+pub fn inverse_fft(spectrum: Vec<Complex>) -> Vec<Complex> fails FftError {
+    let n = spectrum.len() as f64;
+    let flipped = fft(spectrum.map(|z| z.conjugate()))?;
+    flipped.map(|z| Complex { re: z.re / n, im: -z.im / n })
+}
+
+// A sine wave that completes `cycles` whole periods over the signal.
+pub type Tone {
+    cycles: i64;
+    amplitude: f64;
+}
+
+pub fn mix(tones: Vec<Tone>, samples: i64) -> Vec<Complex> {
+    var signal: Vec<Complex> = [];
+    for i in 0..samples {
+        let t = i as f64 / samples as f64;
+        var value = 0.0;
+        for tone in tones {
+            value += tone.amplitude * math.sin(2.0 * math.pi() * tone.cycles as f64 * t);
+        }
+        signal.push(Complex { re: value, im: 0.0 });
+    }
+    signal
+}
+
+type Bin {
+    index: i64;
+    magnitude: f64;
+}
+
+// Up to `count` of the strongest bins in the first half of the spectrum,
+// which is all a real-valued signal needs, ignoring bin 0: the constant (DC)
+// offset is not a frequency. Returned in ascending bin order.
+pub fn strongest_bins(spectrum: Vec<Complex>, count: i64) -> Vec<i64> {
+    let half = spectrum.len() / 2;
+    var bins: Vec<Bin> = [];
+    for index in 1..half {
+        bins.push(Bin { index, magnitude: spectrum[index].magnitude() });
+    }
+    let loudest = sort.sort_by(bins, |a: Bin, b: Bin| a.magnitude > b.magnitude);
+    var indices: Vec<i64> = [];
+    for bin in loudest[..math.min(count, loudest.len())] {
+        indices.push(bin.index);
+    }
+    sort.sort(indices)
+}
+
+fn main() fails FftError {
+    println(f"=== FFT (N={SAMPLES}) ===");
+    // At a sample rate of N, a tone of f cycles lands exactly in bin f.
+    let tones = [Tone { cycles: 5, amplitude: 1.0 }, Tone { cycles: 12, amplitude: 0.7 }];
+    println(f"Input signal: sine waves of {tones[0].cycles} and {tones[1].cycles} cycles");
+    let signal = mix(tones, SAMPLES);
+    let spectrum = fft(signal)?;
+    let half = SAMPLES / 2;
+    println(f"Frequency magnitudes (bins 0 to {half - 1}):");
+    for index in 0..half {
+        let magnitude = spectrum[index].magnitude() / half as f64;
+        if magnitude > 0.05 {
+            println(f"  bin {index}: magnitude = {magnitude}");
+        }
+    }
+    let peaks = strongest_bins(spectrum, tones.len());
+    println(f"Detected peaks at bins: {peaks[0]} and {peaks[1]}");
+    assert(peaks == [tones[0].cycles, tones[1].cycles], "the peaks sit at the input frequencies");
+    let restored = inverse_fft(spectrum)?;
+    var worst = 0.0;
+    for i in 0..SAMPLES {
+        worst = math.max(worst, math.abs(restored[i].re - signal[i].re));
+    }
+    println(f"Largest error after a round trip through the inverse: {worst}");
+    assert(worst < 1.0e-12, "the inverse restores the signal");
+    match fft(mix(tones, 48)) {
+        .Ok(_) => println("48 samples transformed"),
+        .Err(e) => println(f"Rejected: {e}"),
+    }
+}

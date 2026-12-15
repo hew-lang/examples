@@ -1,0 +1,134 @@
+// generators.hew — Lazy sequences with `gen fn`, `yield` and iterator adaptors
+//
+// A generator runs only as far as its consumer pulls, so it can describe an
+// endless sequence and let the caller decide how much of it to take.
+//
+// Hew features:
+//   - `gen fn name() -> T` yields values of type T one at a time, on demand
+//   - consuming a generator with `for`, or by hand with `.next()`
+//   - infinite generators composed with `std.iter` adaptors (`filter`) and
+//     bounded by `take`
+//   - an inline `gen { ... }` block
+//   - a failing generator (`-> T fails E`) whose items are Results
+//   - `receive gen fn`: an actor streaming values to its caller
+// Run:    hew run language/generators.hew
+// Tests:  hew test tests/generators_test.hew
+import std.iter;
+
+import std.string;
+
+// A finite generator with a parameter.
+pub gen fn countdown(from: i64) -> i64 {
+    for n in (0..=from).rev() {
+        yield n;
+    }
+}
+
+// An infinite generator: it only runs as far as the consumer pulls.
+pub gen fn fibonacci() -> i64 {
+    var a = 0;
+    var b = 1;
+    loop {
+        yield a;
+        let next = a + b;
+        a = b;
+        b = next;
+    }
+}
+
+pub fn is_prime(n: i64) -> bool {
+    if n < 2 {
+        return false;
+    }
+    for divisor in 2..n {
+        if divisor * divisor > n {
+            break;
+        }
+        if n % divisor == 0 {
+            return false;
+        }
+    }
+    true
+}
+
+// Another infinite generator, filtering as it counts.
+pub gen fn primes() -> i64 {
+    var candidate = 2;
+    loop {
+        if is_prime(candidate) {
+            yield candidate;
+        }
+        candidate += 1;
+    }
+}
+
+// A failing generator yields `Result<i64, string.NumberError>` items and
+// stops after the first error.
+pub gen fn parse_all(texts: Vec<string>) -> i64 fails string.NumberError {
+    for text in texts {
+        yield text.to_int()?;
+    }
+}
+
+pub fn sum_parsed(texts: Vec<string>) -> i64 fails string.NumberError {
+    var total = 0;
+    for item in parse_all(texts) {
+        total += item?;
+    }
+    total
+}
+
+// An actor can stream values to its caller.
+actor Sensor {
+    let readings: i64;
+
+    receive gen fn samples() -> i64 {
+        for i in 1..=readings {
+            yield i * 10;
+        }
+    }
+}
+
+fn main() {
+    print("countdown(5):");
+    for n in countdown(5) {
+        print(f" {n}");
+    }
+    println("");
+
+    // Pull values by hand; `.next()` returns `.None` once the generator ends.
+    // A generator is a handle, so `let` is enough even though it advances.
+    let g = countdown(2);
+    println(f"manual next: {g.next():?} {g.next():?} {g.next():?} {g.next():?}");
+
+    // Adaptors wrap the infinite generator; nothing runs until `collect`.
+    let first_ten = iter.take(fibonacci(), 10).collect();
+    println(f"first 10 fibonacci: {first_ten:?}");
+    let even_fibs = iter.take(iter.filter(fibonacci(), |n: i64| n % 2 == 0), 5).collect();
+    println(f"first 5 even fibonacci: {even_fibs:?}");
+    let first_primes = iter.take(primes(), 10).collect();
+    println(f"first 10 primes: {first_primes:?}");
+
+    // An inline generator block.
+    let greetings = gen {
+        yield "hello";
+        yield "bonjour";
+        yield "hola";
+    };
+    for word in greetings {
+        println(f"gen block: {word}");
+    }
+    // Failing generators: items are Results, and the first error ends the sequence.
+    println(f"sum of 1, 2, 3: {sum_parsed(["1", "2", "3"]):?}");
+    println(f"sum of 1, two, 3: {sum_parsed(["1", "two", "3"]):?}");
+
+    // A stream from an actor, consumed with an ordinary `for`.
+    let sensor = spawn Sensor { readings: 4 };
+    print("sensor samples:");
+    for value in sensor.samples() {
+        print(f" {value}");
+    }
+    println("");
+    stop(sensor);
+    stopped(sensor);
+}

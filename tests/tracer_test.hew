@@ -1,0 +1,36 @@
+// tracer_test.hew — Tests for the path tracer in ray-tracer/tracer.hew
+//
+// Run: hew test tests/tracer_test.hew
+import "../ray-tracer/tracer.hew";
+
+// Every row of `frame`, rendered on a fresh pool.
+fn render(frame: Frame) -> Vec<string> {
+    let pool = spawn RenderPool;
+    var rows: Vec<string> = [];
+    for row in render_rows(pool, frame) {
+        rows.push(row.expect("a worker rendered the row"));
+    }
+    stop(pool);
+    stopped(pool);
+    rows
+}
+
+#[test]
+fn the_header_is_a_plain_ppm_header() {
+    assert(Frame.new(40, 30, 2).header() == "P3\n40 30\n255\n");
+}
+
+#[test]
+fn every_row_has_one_line_per_pixel() {
+    let rows = render(Frame.new(6, 4, 1));
+    assert(rows.len() == 4);
+    for row in rows {
+        assert(row.trim().lines().len() == 6);
+    }
+}
+
+#[test]
+fn rendering_is_repeatable_whichever_worker_takes_a_row() {
+    let frame = Frame.new(6, 4, 2);
+    assert(render(frame) == render(frame));
+}

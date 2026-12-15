@@ -1,0 +1,115 @@
+// worker-pool.hew — A supervised pool of interchangeable workers
+//
+// `pool name: Actor { keys } count: N` declares N identical children under a
+// `simple_one_for_one` supervisor. `sup.workers.len()` is N and
+// `sup.workers[i]` is member i, a stable role that restarts on its own if its
+// actor crashes: one bad job takes down one worker for a moment, never the
+// pool.
+//
+// Jobs are dealt round-robin into one lane per worker, and the lanes run
+// concurrently, each in its own forked task. Job 13 is poison and crashes the
+// worker that receives it. That lane records the failure, waits for its
+// worker's restart with `restarted`, and carries on; the other lanes never
+// notice. `main` prints only after every lane is done, so the output does not
+// depend on how the lanes interleave.
+//
+// Hew features: `pool ... count: N` under `simple_one_for_one`, indexed pool
+// roles, `fork` per lane joined with `await`, `restarted`, `ActorError` kept
+// in a record, `sort.sort_by`.
+//
+// Run: hew run supervision/worker-pool.hew
+//
+// Output: each job's square or the crash it caused, in job order, then how
+// many jobs each worker finished since it last started. The runtime also logs
+// the crash on stderr.
+//
+// Tests: hew test tests/worker_pool_test.hew
+import std.sort;
+
+pub actor Worker {
+    var done: i64 = 0;
+
+    receive fn process(job: i64) -> i64 {
+        if job == 13 {
+            panic(f"job {job} is poison");
+        }
+        done += 1;
+        job * job
+    }
+
+    receive fn completed() -> i64 {
+        done
+    }
+}
+
+pub supervisor Pool {
+    strategy: simple_one_for_one;
+    intensity: 5 within 10s;
+
+    pool workers: Worker count: 3;
+}
+
+// What became of one job: its square, or why the worker crashed on it.
+pub type Outcome {
+    job: i64;
+    slot: i64;
+    result: Result<i64, ActorError<Never>>;
+}
+
+// Feeds one worker its jobs in order. A crash fails only the job that caused
+// it; the lane waits for the replacement before sending the next job.
+pub fn run_lane(worker: Worker, slot: i64, jobs: Vec<i64>) -> Vec<Outcome> {
+    var outcomes: Vec<Outcome> = [];
+    for job in jobs {
+        match worker.process(job) {
+            .Ok(square) => outcomes.push(Outcome { job, slot, result: .Ok(square) }),
+            .Err(error) => {
+                outcomes.push(Outcome { job, slot, result: .Err(error) });
+                restarted(worker);
+            }
+        }
+    }
+    outcomes
+}
+
+// Deals every `lanes`-th job, starting at `slot`, to that lane.
+pub fn lane_jobs(jobs: Vec<i64>, slot: i64, lanes: i64) -> Vec<i64> {
+    var mine: Vec<i64> = [];
+    for i in (slot..jobs.len()).step_by(lanes) {
+        mine.push(jobs[i]);
+    }
+    mine
+}
+
+fn main() {
+    let pool = spawn Pool;
+    let size = pool.workers.len();
+    let jobs = [10, 11, 12, 13, 14, 15, 16];
+    println(f"{jobs.len()} jobs across {size} workers");
+    var dealt: Vec<Vec<i64>> = [];
+    for slot in 0..size {
+        dealt.push(lane_jobs(jobs, slot, size));
+    }
+    var lanes = [fork run_lane(pool.workers[0], 0, dealt[0])];
+    for slot in 1..size {
+        lanes.push(fork run_lane(pool.workers[slot], slot, dealt[slot]));
+    }
+    var outcomes: Vec<Outcome> = [];
+    for lane in await lanes {
+        outcomes.append(lane);
+    }
+    for outcome in sort.sort_by(outcomes, |a, b| a.job < b.job) {
+        match outcome.result {
+            .Ok(square) => println(f"  job {outcome.job}: {square}"),
+            .Err(reason) => println(f"  job {outcome.job}: worker {outcome.slot} crashed ({reason})"),
+        }
+    }
+    // A restart starts a worker's count over, so the crashed slot shows only
+    // the jobs it finished after coming back.
+    for slot in 0..size {
+        let done = pool.workers[slot].completed().expect("worker is running");
+        println(f"worker {slot}: {done} completed since its last start");
+    }
+    stop(pool);
+    stopped(pool);
+}

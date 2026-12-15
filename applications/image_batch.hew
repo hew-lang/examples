@@ -1,0 +1,137 @@
+// image_batch.hew — resize a batch of images listed in a CSV file
+//
+// Each row of the jobs file names an input image, an output path and a
+// target size. Every image is its own `hew.image.magick` actor: spawning it
+// loads the file, `resize` and `write` are calls to it, and `stop` releases
+// the native image. A bad row or a failed conversion is reported and the
+// batch carries on; the exit status is 1 if any job failed.
+//
+// Hew features on show:
+//   - a `Job` record parsed from a CSV row, with a `JobError` for bad rows
+//     and `try_to_i32()` to reject sizes that do not fit
+//   - one `From` impl that folds an actor call's failure into `JobError`,
+//     so each image operation is a single `?`
+//   - stopping the actor whether or not its work succeeded
+//
+// jobs.csv (with a header row):
+//   input,output,width,height
+//   photo.jpg,thumb.png,100,100
+//
+// Build and run with the application workspace. The package discovers
+// ImageMagick 7 through `pkg-config`:
+//   make build/applications/image_batch
+//   ./build/applications/image_batch applications/jobs.csv
+import hew.image.magick;
+
+import std.encoding.csv;
+
+import std.io;
+
+import std.iter;
+
+import std.os;
+
+import std.string;
+
+type Job {
+    input: string;
+    output: string;
+    width: i32;
+    height: i32;
+}
+
+enum JobError {
+    BadRow(string);
+    Image(string);
+    NoReply;
+}
+
+impl Display for JobError {
+    fn fmt(self) -> string {
+        match self {
+            .BadRow(reason) => reason,
+            .Image(message) => message,
+            .NoReply => "the image actor stopped before replying",
+        }
+    }
+}
+
+impl Error for JobError {}
+
+impl From<ActorError<magick.MagickError>> for JobError {
+    fn from(value: ActorError<magick.MagickError>) -> JobError {
+        match value {
+            ActorError.Failed(error) => JobError.Image(magick.error_message(error)),
+            _ => JobError.NoReply,
+        }
+    }
+}
+
+fn dimension(text: string, what: string) -> i32 fails JobError {
+    let value = text.trim().to_int() handle _ {
+        return error .BadRow(f"{what} `{text}` is not a number");
+    };
+    match value.try_to_i32() {
+        .Some(n) if n > 0 => n,
+        _ => return error .BadRow(f"{what} {value} is out of range"),
+    }
+}
+
+fn parse_job(row: Vec<string>) -> Job fails JobError {
+    if row.len() != 4 {
+        return error .BadRow(f"expected 4 columns, found {row.len()}");
+    }
+    Job { input: row[0], output: row[1], width: dimension(row[2], "width")?, height: dimension(row[3], "height")? }
+}
+
+fn transform(image: magick.Image, job: Job) fails JobError {
+    image.resize(job.width, job.height)?;
+    image.write(job.output)?;
+}
+
+fn convert(job: Job) fails JobError {
+    let image = spawn magick.Image { source: magick.Source.File(job.input) };
+    let outcome = transform(image, job);
+    stop(image);
+    stopped(image);
+    outcome?;
+}
+
+fn run_row(row: Vec<string>) -> Job fails JobError {
+    let job = parse_job(row)?;
+    convert(job) handle e {
+        return error .Image(f"{job.input}: {e}");
+    };
+    job
+}
+
+fn main() -> i32 {
+    let .Some(jobs_file) = os.args().get(1) else {
+        let _ = io.write_err("usage: image_batch <jobs.csv>\n  jobs.csv columns: input,output,width,height\n");
+        return 2;
+    };
+    let table = csv.parse_file(jobs_file) handle e {
+        let _ = io.write_err(f"image_batch: {jobs_file}: {e}\n");
+        return 1;
+    };
+    var converted = 0;
+    var failed = 0;
+    for (i, row) in iter.enumerate(table.data.iter()) {
+        let line = i + 2; // line 1 is the header
+        match run_row(row) {
+            .Ok(job) => {
+                println(f"converted: {job.input} -> {job.output} ({job.width}x{job.height})");
+                converted += 1;
+            }
+            .Err(e) => {
+                println(f"skipped line {line}: {e}");
+                failed += 1;
+            }
+        }
+    }
+    println(f"{converted} images converted, {failed} skipped");
+    match failed {
+        0 => 0,
+        _ => 1,
+    }
+}

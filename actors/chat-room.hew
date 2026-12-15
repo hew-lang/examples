@@ -1,0 +1,110 @@
+// chat-room.hew — Broadcasting to actors held in a collection
+//
+// A ChatRoom keeps its members' handles in a Vec of `Seat` records and fans
+// each post out to everyone except the sender. Messages are ordinary records:
+// sending one delivers a snapshot, so the room can hand the same message to
+// everyone.
+//
+// The room delivers through `mailbox(member)`, a one-way view: the room hands
+// the message over and moves on instead of waiting for every member's handler
+// to finish, so one slow member cannot stall the whole room. The view still
+// reports whether the member accepted the message.
+//
+// Ownership flows one way (the room holds members; members do not hold the
+// room), which avoids a reference cycle between actors.
+//
+// Hew features: actor handles in records and a `Vec`, `mailbox(actor)` one-way
+// delivery with `Delivery` results, records as messages.
+//
+// Run: hew run actors/chat-room.hew
+//
+// Output: joins and posts with how many members each reached, then every
+// member's inbox and the room's totals.
+//
+// Tests: hew test tests/chat_room_test.hew
+
+pub type ChatMessage {
+    sender: string;
+    text: string;
+}
+
+pub actor Member {
+    var inbox: Vec<ChatMessage> = [];
+
+    receive fn deliver(message: ChatMessage) {
+        inbox.push(message);
+    }
+
+    receive fn read_all() -> Vec<ChatMessage> {
+        inbox
+    }
+}
+
+pub type Seat {
+    name: string;
+    member: Member;
+}
+
+pub actor ChatRoom {
+    let topic: string;
+    var seats: Vec<Seat> = [];
+    var posted: i64 = 0;
+
+    receive fn join(seat: Seat) {
+        println(f"* {seat.name} joined #{topic}");
+        seats.push(seat);
+    }
+
+    // Returns how many members accepted the message.
+    receive fn post(message: ChatMessage) -> i64 {
+        posted += 1;
+        var delivered = 0;
+        for seat in seats {
+            if seat.name == message.sender {
+                continue;
+            }
+            match mailbox(seat.member).deliver(message) {
+                .Ok(.Accepted) => {
+                    delivered += 1;
+                }
+                .Ok(.Discarded) => println(f"! {seat.name} dropped the message"),
+                .Err(error) => println(f"! could not reach {seat.name}: {error}"),
+            }
+        }
+        delivered
+    }
+
+    receive fn stats() -> (i64, i64) {
+        (posted, seats.len())
+    }
+}
+
+fn say(room: ChatRoom, sender: string, text: string) {
+    let reached = room.post(ChatMessage { sender, text }).expect("room is running");
+    println(f"<{sender}> {text}  (to {reached})");
+}
+
+fn main() {
+    let room = spawn ChatRoom { topic: "general" };
+    var seats: Vec<Seat> = [];
+    for name in ["Alice", "Bob", "Carol"] {
+        let seat = Seat { name, member: spawn Member };
+        room.join(seat).expect("room is running");
+        seats.push(seat);
+    }
+    say(room, "Alice", "Hello everyone!");
+    say(room, "Bob", "Hey Alice!");
+    say(room, "Carol", "Hi all!");
+    say(room, "Alice", "How is everyone doing?");
+    // Each member's mailbox is FIFO and the room had handed every message
+    // over before its `post` call returned, so these reads see them all.
+    for seat in seats {
+        let inbox = seat.member.read_all().expect("member is running");
+        println(f"{seat.name}'s inbox: {inbox.len()} messages");
+        for message in inbox {
+            println(f"    [{message.sender}] {message.text}");
+        }
+    }
+    let (posted, size) = room.stats().expect("room is running");
+    println(f"#general: {posted} posts, {size} members");
+}

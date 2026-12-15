@@ -1,0 +1,82 @@
+// login_session_test.hew — Tests for machines/login_session.hew, imported
+// directly.
+//
+// Run: hew test tests/login_session_test.hew
+import "../machines/login_session.hew";
+
+// Parse and step each line through a fresh session; return where it ends up.
+fn run(lines: Vec<string>) -> Protocol {
+    var protocol: Protocol = .Connected;
+    for line in lines {
+        let event = parse(line).expect("test input is a command");
+        let _ = protocol.step(event).expect("machine event settles within its transition limit");
+    }
+    protocol
+}
+
+#[test]
+fn parse_checks_the_password_and_rejects_unknown_verbs() {
+    assert(parse("LOGIN hunter2") == .Some(.Login { accepted: true }));
+    assert(parse("LOGIN guess") == .Some(.Login { accepted: false }));
+    assert(parse("PING").is_none());
+}
+
+#[test]
+fn commands_need_a_login_first() {
+    var protocol = run(["HELLO ada"]);
+    let report = protocol.step(.Command { text: "status" }).expect("machine event settles within its transition limit");
+    assert(protocol == .Greeted { user: "ada", failures: 0 });
+    assert(report.outputs == [ProtocolOutput.Reply { text: "log in first" }]);
+}
+
+#[test]
+fn the_third_wrong_password_closes_the_session() {
+    assert(run(["HELLO eve", "LOGIN a", "LOGIN b"]) == .Greeted { user: "eve", failures: 2 });
+    assert(run(["HELLO eve", "LOGIN a", "LOGIN b", "LOGIN c"]) == .Closed);
+}
+
+#[test]
+fn a_closed_session_ignores_commands_and_quit() {
+    var protocol = run(["HELLO ada", "QUIT"]);
+    let command = protocol.step(.Command { text: "late" }).expect("machine event settles within its transition limit");
+    let quit = protocol.step(.Quit).expect("machine event settles within its transition limit");
+    assert(protocol == .Closed);
+    assert(command.outputs.is_empty());
+    assert(quit.outputs.is_empty());
+}
+
+#[test]
+fn only_a_failed_login_into_closed_is_a_lockout() {
+    let before: Protocol = .Greeted { user: "eve", failures: 2 };
+    assert(audit_entry(before, .Closed, "Login") == .Some("eve locked out after 3 failed logins"));
+    assert(audit_entry(before, .Closed, "Quit").is_none());
+}
+
+#[test]
+#[real_time]
+fn the_audit_trail_records_logins_and_logouts() {
+    let expected = ["#2 failed login 1 for ada", "#3 ada logged in", "#5 ada logged out after 1 command(s)"];
+    assert(serve(["HELLO ada", "LOGIN no", "LOGIN hunter2", "CMD ls", "QUIT"]).trail == expected);
+}
+
+#[test]
+#[real_time]
+fn the_audit_trail_records_a_lockout() {
+    let expected = ["#2 failed login 1 for eve", "#3 failed login 2 for eve", "#4 eve locked out after 3 failed logins"];
+    assert(serve(["HELLO eve", "LOGIN a", "LOGIN b", "LOGIN c"]).trail == expected);
+}
+
+#[test]
+#[real_time]
+fn serving_an_empty_connection_returns_nothing() {
+    let served = serve([]);
+    assert(served.transcript.is_empty());
+    assert(served.trail.is_empty());
+}
+
+#[test]
+#[real_time]
+fn the_transcript_pairs_each_input_with_its_reply() {
+    let expected = ["> HELLO ada", "  hello ada, please log in", "> PING", "  unknown input 'PING'", "> QUIT", "  bye", "> CMD late", "  (no reply)"];
+    assert(serve(["HELLO ada", "PING", "QUIT", "CMD late"]).transcript == expected);
+}

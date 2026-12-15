@@ -1,0 +1,27 @@
+// debounce_test.hew — Tests for actors/debounce.hew: a stale timer is
+// ignored, and a burst of keystrokes settles into one search.
+//
+// Run: hew test tests/debounce_test.hew
+import "../actors/debounce.hew";
+
+// Two keystrokes arm the timer twice, so a delivery for arming 1 is stale.
+#[test]
+fn only_the_latest_timer_searches() {
+    let box = spawn SearchBox { quiet: 60s };
+    box.typed("h").expect("search box is running");
+    box.typed("hi").expect("search box is running");
+    mailbox(box).settle(1).expect("stale timer is queued");
+    assert(box.searches().expect("search box is running") == 0);
+    mailbox(box).settle(2).expect("current timer is queued");
+    assert(box.searches().expect("search box is running") == 1);
+}
+
+#[test]
+fn quiet_period_collapses_a_burst_into_one_search() {
+    let box = spawn SearchBox { quiet: 30ms };
+    for text in ["h", "he", "hel"] {
+        box.typed(text).expect("search box is running");
+    }
+    sleep(150ms);
+    assert(box.searches().expect("search box is running") == 1);
+}

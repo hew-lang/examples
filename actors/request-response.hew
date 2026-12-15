@@ -1,0 +1,149 @@
+// Reserve stock through an actor. The caller can distinguish a refused order
+// from an inventory actor that could not answer.
+// Run: hew run actors/request-response.hew
+
+pub enum StockError {
+    Unknown(string);
+    InvalidQuantity(i64);
+    CapacityExceeded;
+    Short { item: string; wanted: i64; available: i64; }
+}
+
+impl Display for StockError {
+    fn fmt(self) -> string {
+        match self {
+            .CapacityExceeded => "stock count exceeds the inventory limit",
+            .InvalidQuantity(quantity) => f"quantity must be positive, got {quantity}",
+            .Unknown(item) => f"no such item '{item}'",
+            .Short { item, wanted, available } => f"wanted {wanted} of '{item}', only {available} left",
+        }
+    }
+}
+
+impl Error for StockError {}
+
+pub actor Inventory {
+    var stock: HashMap<string, i64> = HashMap.new();
+
+    receive fn restock(item: string, quantity: i64) fails StockError {
+        if quantity <= 0 {
+            return error .InvalidQuantity(quantity);
+        }
+        let total = (stock.get(item) ?? 0).checked_add(quantity) ?? return error .CapacityExceeded;
+        stock.insert(item, total);
+    }
+
+    receive fn level(item: string) -> i64 fails StockError {
+        stock.get(item) ?? return error .Unknown(item)
+    }
+
+    // Takes `quantity` out of stock and returns what is left.
+    receive fn reserve(item: string, quantity: i64) -> i64 fails StockError {
+        if quantity <= 0 {
+            return error .InvalidQuantity(quantity);
+        }
+        let available = stock.get(item) ?? return error .Unknown(item);
+        if quantity > available {
+            return error .Short { item, wanted: quantity, available };
+        }
+        let remaining = available - quantity;
+        stock.insert(item, remaining);
+        remaining
+    }
+}
+
+pub actor PriceList {
+    receive fn price(item: string) -> i64 {
+        match item {
+            "bolt" => 15,
+            "nut" => 5,
+            _ => 100,
+        }
+    }
+}
+
+// An application-level error for a whole order. The `From` impl lets `?`
+// convert every inventory reply in `place_order` without a `map_err` per call.
+pub enum OrderError {
+    TooManyUnits;
+    Rejected(StockError);
+    Unavailable(ActorError<StockError>);
+}
+
+impl Display for OrderError {
+    fn fmt(self) -> string {
+        match self {
+            .TooManyUnits => "the order exceeds the maximum unit count",
+            .Rejected(why) => f"order rejected: {why}",
+            .Unavailable(why) => f"inventory unavailable: {why}",
+        }
+    }
+}
+
+impl Error for OrderError {}
+
+impl From<ActorError<StockError>> for OrderError {
+    fn from(value: ActorError<StockError>) -> OrderError {
+        match value {
+            .Failed(why) => .Rejected(why),
+            other => .Unavailable(other),
+        }
+    }
+}
+
+pub type OrderLine {
+    item: string;
+    quantity: i64;
+}
+
+// Reserves every line in turn; the first refusal stops the order. Lines
+// reserved before the refusal stay reserved: each call is its own completed
+// request, not part of a transaction.
+pub fn place_order(inventory: Inventory, lines: Vec<OrderLine>) -> i64 fails OrderError {
+    var units: i64 = 0;
+    for line in lines {
+        let next = units.checked_add(line.quantity) ?? return error .TooManyUnits;
+        inventory.reserve(line.item, line.quantity)?;
+        units = next;
+    }
+    units
+}
+
+fn main() {
+    let inventory = spawn Inventory;
+    let prices = spawn PriceList;
+    inventory.restock("bolt", 40).expect("inventory is running");
+    inventory.restock("nut", 25).expect("inventory is running");
+
+    // 1. match: inspect both the reply and the handler's own error.
+    for item in ["bolt", "washer"] {
+        match inventory.level(item) {
+            .Ok(count) => println(f"{item}: {count} in stock"),
+            .Err(.Failed(why)) => println(f"{item}: {why}"),
+            .Err(other) => println(f"{item}: no answer ({other})"),
+        }
+    }
+    // 2. handle: recover in place with a fallback value.
+    let washers = inventory.level("washer") handle _ { 0 };
+    println(f"washers, defaulting to zero: {washers}");
+
+    // 3. ?: a failing function converts each reply's error with `From`.
+    let first = [OrderLine { item: "bolt", quantity: 10 }, OrderLine { item: "nut", quantity: 5 }];
+    match place_order(inventory, first) {
+        .Ok(units) => println(f"order 1 reserved {units} units"),
+        .Err(error) => println(f"order 1: {error}"),
+    }
+    let second = [OrderLine { item: "nut", quantity: 5 }, OrderLine { item: "bolt", quantity: 50 }];
+    match place_order(inventory, second) {
+        .Ok(units) => println(f"order 2 reserved {units} units"),
+        .Err(error) => println(f"order 2: {error}"),
+    }
+    // 4. fork/await: ask two actors at once and join both replies. The calls
+    //    run concurrently; `await` hands back each call's own Result.
+    let stock_task = fork inventory.level("bolt");
+    let price_task = fork prices.price("bolt");
+    match ((await stock_task), (await price_task)) {
+        (.Ok(count), .Ok(price)) => println(f"{count} bolts left at {price}c each = {count * price}c"),
+        _ => println("could not value the bolts"),
+    }
+}

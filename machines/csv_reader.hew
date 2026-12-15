@@ -1,0 +1,205 @@
+// csv_reader.hew — A CSV reader driven by a state machine
+//
+// CSV looks like "split on commas", until a field holds a comma, a quote or
+// a line break. RFC 4180 handles those with quoted fields, where `""`
+// stands for one quote character. Reading it one character at a time is a
+// natural state machine: the meaning of a `"` or `,` depends on whether we
+// are inside quotes.
+//
+//   RowStart / FieldStart --'"'-->  Quoted --'"'--> QuoteSeen --'"'--> Quoted
+//                         --other-> Bare                    --','--> FieldStart
+//
+// The machine never builds rows itself. Each completed field is an `emit`
+// output, and `read_csv` collects outputs into rows; malformed input
+// moves the machine to `Failed` and is reported as a typed error with its
+// line and column.
+//
+// Hew features: `machine` with `when` guards on event payloads, state fields
+//   that accumulate text, typed `emits` outputs, a `gen fn` that feeds the
+//   machine its events, a machine's verdict turned into `fails CsvError`
+// Run:    hew run machines/csv_reader.hew
+// Tests:  hew test tests/csv_reader_test.hew
+machine CsvLexer {
+    events {
+        Char { c: char; }
+        End;
+    }
+
+    emits {
+        // A complete field; `last` marks the final field of a row.
+        Field { text: string; last: bool; }
+        Rejected { problem: Problem; }
+    }
+
+    // At the start of a line, where end of input means no more rows.
+    state RowStart;
+    // After a comma, where a field (possibly empty) must follow.
+    state FieldStart;
+    state Bare { text: string; }
+    state Quoted { text: string; }
+    // Just read a `"` inside a quoted field: either `""` or the closing quote.
+    state QuoteSeen { text: string; }
+    state Failed;
+
+    on Char: RowStart => Quoted when event.c == '"' { text: "" }
+    on Char: RowStart => FieldStart when event.c == ',' {
+        emit Field { text: "", last: false };
+        FieldStart
+    }
+    on Char: RowStart => RowStart when event.c == '\n';
+    on Char: RowStart => Bare { text: f"{event.c}" }
+
+    on Char: FieldStart => Quoted when event.c == '"' { text: "" }
+    on Char: FieldStart => FieldStart when event.c == ',' {
+        emit Field { text: "", last: false };
+        FieldStart
+    }
+    on Char: FieldStart => RowStart when event.c == '\n' {
+        emit Field { text: "", last: true };
+        RowStart
+    }
+    on Char: FieldStart => Bare { text: f"{event.c}" }
+
+    on Char: Bare => FieldStart when event.c == ',' {
+        emit Field { text: state.text, last: false };
+        FieldStart
+    }
+    on Char: Bare => RowStart when event.c == '\n' {
+        emit Field { text: state.text, last: true };
+        RowStart
+    }
+    on Char: Bare => Failed when event.c == '"' {
+        emit Rejected { problem: .QuoteInBareField };
+        Failed
+    }
+    on Char: Bare => Bare { text: state.text + f"{event.c}" }
+
+    on Char: Quoted => QuoteSeen when event.c == '"' { text: state.text }
+    on Char: Quoted => Quoted { text: state.text + f"{event.c}" }
+
+    on Char: QuoteSeen => Quoted when event.c == '"' { text: state.text + "\"" }
+    on Char: QuoteSeen => FieldStart when event.c == ',' {
+        emit Field { text: state.text, last: false };
+        FieldStart
+    }
+    on Char: QuoteSeen => RowStart when event.c == '\n' {
+        emit Field { text: state.text, last: true };
+        RowStart
+    }
+    on Char: QuoteSeen => Failed {
+        emit Rejected { problem: .TextAfterClosingQuote };
+        Failed
+    }
+
+    on End: FieldStart => RowStart {
+        emit Field { text: "", last: true };
+        RowStart
+    }
+    on End: Bare => RowStart {
+        emit Field { text: state.text, last: true };
+        RowStart
+    }
+    on End: QuoteSeen => RowStart {
+        emit Field { text: state.text, last: true };
+        RowStart
+    }
+    on End: Quoted => Failed {
+        emit Rejected { problem: .UnterminatedQuote };
+        Failed
+    }
+
+    // RowStart at the end of input has nothing to finish, and a failed
+    // reader ignores everything after the failure.
+    default { state }
+}
+
+pub enum Problem {
+    QuoteInBareField;
+    TextAfterClosingQuote;
+    UnterminatedQuote;
+}
+
+pub type CsvError {
+    problem: Problem;
+    line: i64;
+    column: i64;
+}
+
+impl Display for CsvError {
+    fn fmt(self) -> string {
+        let what = match self.problem {
+            .QuoteInBareField => "a quote inside an unquoted field",
+            .TextAfterClosingQuote => "text after a closing quote",
+            .UnterminatedQuote => "a quoted field that never closes",
+        };
+        f"line {self.line}, column {self.column}: {what}"
+    }
+}
+
+impl Error for CsvError {}
+
+// The lexer's input: every character, then the end. RFC 4180 ends lines
+// with CRLF and plain LF is common too, so the lexer only ever sees LF; a
+// CRLF inside a quoted field also reads as LF.
+gen fn events(input: string) -> CsvLexer.Event {
+    for c in input.replace("\r\n", "\n") {
+        yield .Char { c };
+    }
+    yield .End;
+}
+
+pub fn read_csv(input: string) -> Vec<Vec<string>> fails CsvError {
+    var lexer: CsvLexer = .RowStart;
+    var rows: Vec<Vec<string>> = [];
+    var row: Vec<string> = [];
+    var line = 1;
+    var column = 0;
+    for event in events(input) {
+        column += 1;
+        let report = lexer.step(event).expect("machine event settles within its transition limit");
+        for output in report.outputs {
+            match output {
+                .Field { text, last } => {
+                    row.push(text);
+                    if last {
+                        rows.push(row);
+                        row = [];
+                    }
+                }
+                .Rejected { problem } => return error CsvError { problem, line, column },
+            }
+        }
+        if let .Char { c } = event && c == '\n' {
+            line += 1;
+            column = 0;
+        }
+    }
+    rows
+}
+
+fn show(input: string) {
+    let printable = input.replace("\n", "\\n");
+    println(f"input: {printable}");
+    match read_csv(input) {
+        .Ok(rows) => {
+            // Bracket each field so empty fields and embedded commas show.
+            for row in rows {
+                let fields = row.map(|field| f"[{field.replace("\n", "\\n")}]");
+                println(f"  {fields.join(" ")}");
+            }
+        }
+        .Err(error) => println(f"  error: {error}"),
+    }
+}
+
+fn main() {
+    println("=== CSV reader ===");
+    show("name,age,city\nAda,36,London\nAlan,41,Wilmslow\n");
+    show("quote,\"She said \"\"hi\"\"\"\ncomma,\"Ottawa, ON\"\nempty,,\"\"");
+    show("multi,\"line one\nline two\"\n");
+    println("");
+    println("Malformed input:");
+    show("a,b\"c\n");
+    show("\"closed\"x,y\n");
+    show("x,\"never closed\n");
+}

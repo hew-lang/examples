@@ -1,0 +1,100 @@
+// job_pipeline.hew — A background job's lifecycle as a machine with a composite state
+//
+// A job waits in the queue, runs, and ends done or failed; a failed job can
+// be retried. While it runs it is first validated and then processed, so
+// `Running` is a composite state that groups `Validating` and `Processing`.
+// Entering `Running` lands in its `initial` substate and runs its `entry`
+// hook; leaving it from either substate runs its `exit` hook. A rule written
+// inside the group (`on Crash`) applies from every substate, so a crash fails
+// the job whether it was validating or processing.
+//
+// Hew features: composite states, `initial`, `entry`/`exit` hooks, group-wide
+//   rules, event payloads, head bindings, `when` guards, `default { state }`
+// Run:    hew run machines/job_pipeline.hew
+// Output: one line per event: the event, the new state, then any log lines
+//   the hooks emitted
+// Tests:  hew test tests/job_pipeline_test.hew
+pub machine Job {
+    events {
+        Submit;
+        Validated;
+        Progress { pct: i64; }
+        Crash { why: string; }
+        Retry;
+        Cancel;
+        Interrupt;
+    }
+    emits {
+        Log { text: string; }
+    }
+
+    state Queued;
+    state Done;
+    state Failed { reason: string; }
+    state Cancelled;
+    state Interrupted;
+
+    state Running {
+        entry {
+            emit Log { text: "worker acquired" };
+        }
+        exit {
+            emit Log { text: "worker released" };
+        }
+        initial state Validating;
+        state Processing { pct: i64; }
+
+        on Crash { why }: _ => Failed { reason: why }
+        on Cancel: _ => Cancelled;
+        on Interrupt: _ => Interrupted;
+    }
+
+    on Submit: Queued => Running;
+    on Validated: Validating => Processing { pct: 0 }
+    on Progress: Processing => Done when event.pct >= 100;
+    on Progress { pct }: Processing => Processing { pct: pct }
+    on Retry: Failed => Queued;
+    on Retry: Cancelled => Queued;
+    on Retry: Interrupted => Queued;
+    on Cancel: Queued => Cancelled;
+    on Interrupt: Queued => Interrupted;
+
+    // Events that make no sense in the current state (a second Submit, a
+    // Retry of a job that has not failed) leave it unchanged.
+    default { state }
+}
+
+fn event_label(event: Job.Event) -> string {
+    match event {
+        .Submit => "Submit",
+        .Validated => "Validated",
+        .Progress { pct } => f"Progress({pct}%)",
+        .Crash { why } => f"Crash({why})",
+        .Retry => "Retry",
+        .Cancel => "Cancel",
+        .Interrupt => "Interrupt",
+    }
+}
+
+fn job_label(job: Job) -> string {
+    match job {
+        .Processing { pct } => f"Processing ({pct}%)",
+        .Failed { reason } => f"Failed ({reason})",
+        _ => job.state_name(),
+    }
+}
+
+fn log_lines(outputs: Vec<JobOutput>) -> string {
+    outputs.map(|output| match output {
+        .Log { text } => f"  [{text}]",
+    }).join("")
+}
+
+fn main() {
+    var job: Job = .Queued;
+    let events: Vec<Job.Event> = [.Submit, .Validated, .Progress { pct: 40 }, .Crash { why: "disk full" }, .Retry, .Submit, .Validated, .Progress { pct: 70 }, .Progress { pct: 100 }];
+    for event in events {
+        let report = job.step(event).expect("machine event settles within its transition limit");
+        println(f"{event_label(event)} -> {job_label(job)}{log_lines(report.outputs)}");
+    }
+}

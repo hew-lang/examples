@@ -1,0 +1,17 @@
+import "../getting-started/language-tour.hew";
+
+#[test]
+fn only_stations_below_freezing_get_a_warning() {
+    let readings = [
+        Reading { station: "Hill", celsius: -4 },
+        Reading { station: "Pier", celsius: 0 },
+        Reading { station: "Park", celsius: 3 },
+        Reading { station: "Field", celsius: -1 },
+    ];
+    assert(frost_warnings(readings) == ["Hill", "Field"]);
+}
+
+#[test]
+fn no_readings_produce_no_warnings() {
+    assert(frost_warnings([]).is_empty());
+}

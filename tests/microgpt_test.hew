@@ -1,0 +1,214 @@
+// microgpt_test.hew — Tests for microgpt/microgpt.hew and the autograd tape
+// it imports
+//
+// Covers the tape, the tokenizer, one full training step, and the
+// CPython-compatible math and randomness that let microgpt.hew reproduce
+// microgpt.py's output.
+//
+// Every expected number comes from CPython: the gradients from running the
+// same graphs through microgpt.py's own `Value` class, and the training step
+// from microgpt.py's own code with the dataset load and shuffle removed (so the
+// weights are drawn straight after `random.seed(42)`), `uchars` set to the
+// letters a-z, then one forward pass, backward pass and Adam step on "emma"
+// with `num_steps = 200`.
+//
+// Run: hew test tests/microgpt_test.hew
+import std.math;
+
+import std.random;
+
+import "../microgpt/microgpt.hew";
+
+// Python sums gradients in a different order, so the last bit or two can
+// differ.
+fn assert_close(got: f64, want: f64) {
+    assert(math.abs(got - want) <= 1.0e-12, f"got {got}, want {want}");
+}
+
+// ── Autograd ────────────────────────────────────────────────────────────
+#[test]
+fn sum_times_constant() {
+    var tape = Tape.new();
+    let a = tape.leaf(2.0);
+    let b = tape.leaf(3.0);
+    let c = tape.leaf(4.0);
+    let sum = tape.add(a, b);
+    let d = tape.mul(sum, c);
+    let grad = tape.backward(d);
+    assert(tape.data(d) == 20.0);
+    assert(grad[a.id] == 4.0);
+    assert(grad[b.id] == 4.0);
+    assert(grad[c.id] == 5.0);
+}
+
+#[test]
+fn a_value_used_twice_gets_both_gradients() {
+    var tape = Tape.new();
+    let x = tape.leaf(3.0);
+    let y = tape.mul(x, x);
+    assert(tape.backward(y)[x.id] == 6.0);
+}
+
+#[test]
+fn sum_of_nothing_is_zero() {
+    var tape = Tape.new();
+    let total = tape.sum([]);
+    assert(tape.data(total) == 0.0);
+}
+
+#[test]
+fn softmax_cross_entropy() {
+    var tape = Tape.new();
+    let logits = tape.leaves([[0.5, -0.3, 0.8, 0.1]])[0];
+    let probs = tape.softmax(logits);
+    let loss = tape.neg(tape.log(probs[2]));
+    let grad = tape.backward(loss);
+    assert_close(tape.data(loss), 0.9440127446274064);
+    assert_close(grad[logits[0].id], 0.28822531970964077);
+    assert_close(grad[logits[1].id], 0.12950798433748792);
+    assert_close(grad[logits[2].id], -0.6109365136235321);
+    assert_close(grad[logits[3].id], 0.19320320957640325);
+}
+
+#[test]
+fn rmsnorm_then_dot_product() {
+    var tape = Tape.new();
+    let x = tape.leaves([[0.0, 0.1, 0.2, 0.3]])[0];
+    let w = tape.leaves([[0.2, -0.1, 0.3, 0.15]])[0];
+    let normed = tape.rmsnorm(x);
+    let dot = tape.dot(w, normed);
+    let grad = tape.backward(dot);
+    assert_close(tape.data(dot), 0.507723832837602);
+    assert_close(grad[x[0].id], 1.0688922796581097);
+    assert_close(grad[x[1].id], -0.8970024329150318);
+    assert_close(grad[x[2].id], 0.8782258333152104);
+    assert_close(grad[x[3].id], -0.2859996695143484);
+    assert_close(grad[w[0].id], 0.0);
+    assert_close(grad[w[1].id], 0.5344461398290549);
+    assert_close(grad[w[2].id], 1.0688922796581097);
+    assert_close(grad[w[3].id], 1.6033384194871643);
+}
+
+#[test]
+fn two_layer_mlp_with_relu() {
+    var tape = Tape.new();
+    let w1 = tape.leaves([[0.1, 0.2, -0.1], [0.3, -0.2, 0.15]]);
+    let w2 = tape.leaves([[0.05, -0.1], [0.2, 0.1], [-0.15, 0.25]]);
+    let input = tape.leaves([[1.0, 0.5, -0.3]])[0];
+    let hidden = tape.relu_each(tape.linear(input, w1));
+    let probs = tape.softmax(tape.linear(hidden, w2));
+    let loss = tape.neg(tape.log(probs[1]));
+    let grad = tape.backward(loss);
+    assert_close(tape.data(loss), 1.0581225296199108);
+    assert_close(grad[w1[0][0].id], -0.16349259642259484);
+    assert_close(grad[w1[1][0].id], -0.015851023407397476);
+    assert_close(grad[w2[0][0].id], 0.07477299417162185);
+    assert_close(grad[w2[1][1].id], -0.10119843331410909);
+    assert_close(grad[input[0].id], -0.021104566664478727);
+    assert_close(grad[input[1].id], -0.029528314603039472);
+    assert_close(grad[input[2].id], 0.013971606131149863);
+}
+
+#[test]
+fn leaves_keep_their_positions_on_a_rebuilt_tape() {
+    var first = Tape.new();
+    first.leaf(1.5);
+    let w = first.leaf(-2.0);
+    var rebuilt = Tape.with_leaves(first.all_values());
+    assert(rebuilt.data(w) == -2.0);
+    let y = rebuilt.scale(w, 3.0);
+    assert(rebuilt.backward(y)[w.id] == 3.0);
+}
+
+// ── Tokenizer and training ──────────────────────────────────────────────
+#[test]
+fn tokenizer_numbers_characters_in_sorted_order() {
+    let tok = Tokenizer.new(["emma", "bob"]);
+    assert(tok.chars == ['a', 'b', 'e', 'm', 'o']);
+    assert(tok.vocab_size() == 6);
+    assert(tok.encode("bob") == [5, 1, 4, 1, 5], "BOS at both ends");
+}
+
+#[test]
+fn decoding_bos_gives_no_character() {
+    let tok = Tokenizer.new(["ab"]);
+    assert(tok.decode(1) == .Some('b'));
+    assert(tok.decode(tok.bos()).is_none());
+}
+
+#[test]
+fn learning_rate_decays_linearly_to_zero() {
+    assert(learning_rate(0) == 0.01);
+    assert(learning_rate(100) == 0.005);
+    assert_close(learning_rate(NUM_STEPS), 0.0);
+}
+
+// microgpt.py's first forward and backward pass on "emma", then one Adam step.
+#[test]
+fn one_training_step_matches_microgpt_py() {
+    random.seed(42);
+    let tok = Tokenizer.new(["abcdefghijklmnopqrstuvwxyz"]);
+    let tokens = tok.encode("emma");
+    assert(tokens == [26, 4, 12, 12, 0, 26]);
+    let (model, weights) = init_model(tok.vocab_size());
+    assert(weights.len() == 4192);
+    let (loss, grads) = train_step(model, weights, tokens);
+    assert(grads.len() == weights.len());
+    assert_close(loss, 3.2251850755730693);
+    assert_close(grads[0], 0.007791949856073968);
+    assert_close(grads[67], -0.0815343206212025);
+    assert_close(grads[437], 0.040949030193811464);
+    assert_close(grads[1303], 0.0001520266646551379);
+    assert_close(grads[4191], 0.0007068502502684995);
+    var adam = Adam.new(weights.len());
+    let updated = adam.update(weights, grads, learning_rate(0));
+    assert_close(updated[0], -0.021527213532492588);
+    assert_close(updated[4191], 0.003324077250932622);
+}
+
+// ── CPython compatibility ───────────────────────────────────────────────
+// microgpt.py relies on libm through Python's math module and `**`; the
+// results must agree to the last bit for the losses to match.
+#[test]
+fn math_matches_cpython_bit_for_bit() {
+    assert(math.exp(1.0) == 2.718281828459045);
+    assert(math.exp(-2.5) == 0.0820849986238988);
+    assert(math.log(2.0) == 0.6931471805599453);
+    assert(math.log(0.037) == -3.2968373663379125);
+    assert(math.pow(0.85, 7.0) == 0.3205770882812499);
+    assert(math.pow(0.99, 200.0) == 0.13397967485796172);
+    assert(math.pow(0.3125, -0.5) == 1.7888543819998317);
+    assert(math.sqrt(2.0) == 1.4142135623730951);
+}
+
+#[test]
+fn random_matches_cpython_for_the_same_seed() {
+    random.seed(42);
+    assert(random.random() == 0.6394267984578837);
+    assert(random.random() == 0.025010755222666936);
+}
+
+#[test]
+fn gauss_matches_cpython_for_the_same_seed() {
+    random.seed(42);
+    assert(random.gauss(0.0, 0.08) == -0.011527226366234268);
+    assert(random.gauss(0.0, 0.08) == -0.013832288026521545);
+    assert(random.gauss(0.0, 0.08) == -0.008905268925412997);
+}
+
+#[test]
+fn shuffle_matches_cpython_for_the_same_seed() {
+    random.seed(42);
+    assert(shuffled_order(10) == [7, 3, 2, 8, 5, 6, 9, 4, 0, 1]);
+}
+
+// CPython: random.seed(7); [random.choices(range(4), weights=[0.1, 0.2, 0.3, 0.4])[0] for _ in range(10)]
+#[test]
+fn choices_matches_cpython_for_the_same_seed() {
+    random.seed(7);
+    var picks: Vec<i64> = [];
+    for _ in 0..10 {
+        picks.push(draw([0.1, 0.2, 0.3, 0.4]));
+    }
+    assert(picks == [2, 1, 3, 0, 2, 2, 0, 2, 0, 2]);
+}

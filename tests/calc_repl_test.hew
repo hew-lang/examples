@@ -1,0 +1,71 @@
+// calc_repl_test.hew — Tests for applications/calc_repl.hew, imported
+// directly
+//
+// Run: hew test tests/calc_repl_test.hew
+import std.math;
+
+import "../applications/calc_repl.hew";
+
+fn value_of(src: string) -> Option<f64> {
+    run(src, initial_vars()).ok().map(|answer| answer.value)
+}
+
+fn close_to(a: Option<f64>, b: f64) -> bool {
+    match a {
+        .Some(x) => math.abs(x - b) < 0.000001,
+        .None => false,
+    }
+}
+
+#[test]
+fn precedence_and_associativity() {
+    assert(value_of("(2 + 3) * 4.5 - 1") == .Some(21.5));
+    assert(value_of("100 / 4 / 5") == .Some(5.0));
+    assert(value_of("10 - 2 - 3") == .Some(5.0));
+    assert(value_of("2 ^ 3 ^ 2") == .Some(512.0));
+    assert(value_of("-2 ^ 2") == .Some(-4.0));
+    assert(value_of("17 % 5") == .Some(2.0));
+}
+
+#[test]
+fn functions_and_constants() {
+    assert(value_of("max(min(3, 9), abs(-7))") == .Some(7.0));
+    assert(value_of("floor(2.7)") == .Some(2.0));
+    assert(close_to(value_of("sqrt(2) ^ 2"), 2.0));
+    assert(close_to(value_of("pi"), math.pi()));
+}
+
+#[test]
+fn assignment_names_its_variable() {
+    let answer = run("r = 1.5", initial_vars()).expect("r = 1.5 evaluates");
+    assert(answer.value == 1.5);
+    assert(answer.binds == .Some("r"));
+}
+
+#[test]
+fn variables_are_read_from_the_map() {
+    var vars = initial_vars();
+    vars.insert("r", 1.5);
+    let area = run("pi * r ^ 2", vars).ok().map(|answer| answer.value);
+    assert(close_to(area, 7.0685834705770345));
+}
+
+#[test]
+fn lexer_errors_point_at_the_character() {
+    assert(run("4 $ 2", initial_vars()).err() == .Some(CalcError.Lex(.UnexpectedChar { ch: '$', at: 2 })));
+    assert(run("1.2.3", initial_vars()).err() == .Some(CalcError.Lex(.BadNumber { text: "1.2.3", at: 0 })));
+}
+
+#[test]
+fn parser_errors_point_at_the_token() {
+    assert(run("2 * (3 + 4", initial_vars()).err() == .Some(CalcError.Parse(.Expected { what: "`)`", found: .End, at: 10 })));
+    assert(run("3 4", initial_vars()).err() == .Some(CalcError.Parse(.Expected { what: "an operator or end of input", found: .Num(4.0), at: 2 })));
+}
+
+#[test]
+fn evaluation_errors() {
+    assert(run("radius * 2", initial_vars()).err() == .Some(CalcError.Eval(.UnknownVariable("radius"))));
+    assert(run("sqrt(1, 2)", initial_vars()).err() == .Some(CalcError.Eval(.WrongArity { name: "sqrt", expected: 1, got: 2 })));
+    assert(run("cube(3)", initial_vars()).err() == .Some(CalcError.Eval(.UnknownFunction("cube"))));
+    assert(run("1 % 0", initial_vars()).err() == .Some(CalcError.Eval(.DivisionByZero)));
+}

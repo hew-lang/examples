@@ -1,0 +1,39 @@
+// fan_out_fan_in_test.hew — Tests for actors/fan_out_fan_in.hew: each
+// mapper counts its own chunk, and merging adds the partial counts.
+//
+// Run: hew test tests/fan_out_fan_in_test.hew
+import "../actors/fan_out_fan_in.hew";
+
+#[test]
+fn mapper_counts_words_ignoring_case_and_extra_spaces() {
+    let mapper = spawn Mapper;
+    let counts = mapper.count_words("The  cat saw the CAT").expect("mapper is running");
+    assert(counts.len() == 3);
+    assert(counts["the"] == 2);
+    assert(counts["cat"] == 2);
+    assert(counts["saw"] == 1);
+}
+
+#[test]
+fn merge_adds_counts_for_shared_words() {
+    var left: HashMap<string, i64> = HashMap.new();
+    left.insert("actor", 2);
+    left.insert("state", 1);
+    var right: HashMap<string, i64> = HashMap.new();
+    right.insert("actor", 1);
+    right.insert("message", 3);
+    let merged = merge(left, right);
+    assert(merged.len() == 3);
+    assert(merged["actor"] == 3);
+    assert(merged["state"] == 1);
+    assert(merged["message"] == 3);
+}
+
+#[test]
+fn batch_fork_returns_partials_in_call_order() {
+    let a = spawn Mapper;
+    let b = spawn Mapper;
+    let partials = await fork [a.count_words("one"), b.count_words("two two")];
+    assert(partials[0].expect("mapper is running")["one"] == 1);
+    assert(partials[1].expect("mapper is running")["two"] == 2);
+}

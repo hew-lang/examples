@@ -1,0 +1,29 @@
+// select_race_test.hew — Tests for actors/select-race.hew: `select` takes
+// the first reply or its deadline, and `race` yields the quickest operand.
+//
+// Run: hew test tests/select_race_test.hew
+import "../actors/select-race.hew";
+
+#[test]
+fn first_reply_comes_from_the_faster_replica() {
+    let near = spawn Replica { name: "near", latency: 1ms };
+    let far = spawn Replica { name: "far", latency: 200ms };
+    assert(first_reply(far, near, "k") == "k@near");
+}
+
+#[test]
+fn lookup_within_falls_back_when_the_deadline_passes() {
+    let far = spawn Replica { name: "far", latency: 200ms };
+    assert(lookup_within(far, "k", 20ms) == "timed out after 20ms");
+}
+
+#[test]
+fn lookup_within_returns_a_reply_that_beats_the_deadline() {
+    let near = spawn Replica { name: "near", latency: 1ms };
+    assert(lookup_within(near, "k", 200ms) == "k@near");
+}
+
+#[test]
+fn race_yields_the_quickest_quote() {
+    assert(quickest_quote() == "42c from fast supplier");
+}
