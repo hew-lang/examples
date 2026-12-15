@@ -5,7 +5,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 HEW_BIN="$(command -v "${HEW_BIN:-hew}" || true)"
 # Keep application sources at the revision used by the locked packages.
-ECOSYSTEM_REV="c55f0c518a5ee694e554fb8539d0a891ffd38be9"
+ECOSYSTEM_REV="4e8b013708fdee07e57d474dcbfef68afac13538"
 
 if [ -z "$HEW_BIN" ] || [ ! -x "$HEW_BIN" ]; then
     echo "error: no Hew compiler found; put hew on PATH or set HEW_BIN." >&2

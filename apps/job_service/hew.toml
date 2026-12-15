@@ -5,5 +5,5 @@ description = "A durable local job service with explicit retries"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-"hew.db.sql" = "0.7.2"
-"hew.db.sqlite" = "0.7.4"
+"hew.db.sql" = "0.7.3"
+"hew.db.sqlite" = "0.7.5"
