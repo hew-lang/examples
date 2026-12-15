@@ -31,6 +31,23 @@ fn forgotten_peer_is_not_reported() {
     assert(events.recv().is_none());
 }
 
+#[test]
+fn reconnect_replaces_the_old_monitor() {
+    let (departures, events) = stream.pipe<Departure>(4).expect("create pipe");
+    let presence = spawn Presence { departures };
+    let first = connect(presence, "ana", 60s);
+    let latest = connect(presence, "ana", 60s);
+    stop(first);
+    stopped(first);
+    assert(presence.online().expect("presence is running") == ["ana"]);
+    terminate(latest);
+    assert(events.recv() == .Some(Departure { peer: "ana", reason: .Terminated }));
+    assert(presence.online().expect("presence is running") == []);
+    stop(presence);
+    stopped(presence);
+    assert(events.recv().is_none());
+}
+
 // A timer from an earlier arming can be queued behind newer traffic. Ana's
 // connection has been armed three times (start and two sends), so a delivery
 // for arming 1 is stale and only arming 3 closes it.

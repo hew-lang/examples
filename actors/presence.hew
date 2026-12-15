@@ -102,12 +102,18 @@ pub actor Presence {
 
     receive fn arrived(peer: string, connection: Connection) {
         let watch = monitor(connection).expect("presence is an actor");
+        // A reconnect replaces both entries before any queued DOWN can run.
+        unwatch(peer);
         peers.insert(watch.id().value, peer);
         watches.insert(peer, watch);
     }
 
     // Stops tracking `peer` without waiting for its connection to end.
     receive fn forget(peer: string) {
+        unwatch(peer);
+    }
+
+    fn unwatch(peer: string) {
         if let .Some(watch) = watches.remove(peer) {
             peers.remove(watch.id().value);
             watch.close();
@@ -120,10 +126,10 @@ pub actor Presence {
 
     #[on(down)]
     fn departed(note: DownNotification) {
-        let .Some(peer) = peers.remove(note.monitor.value) else {
+        let .Some(peer) = peers.get(note.monitor.value) else {
             return;
         };
-        watches.remove(peer);
+        unwatch(peer);
         departures.send(Departure { peer, reason: note.reason }).expect("main is listening");
     }
 }
