@@ -1,13 +1,13 @@
-// select-race.hew — First of several: `select` and `race`
+// select-race.hew — First reply or completion with `select`
 //
 //   select { x from source => .., after d => .. }
 //       waits for whichever source finishes first and runs that arm. A
 //       source is an actor call, a forked task, or a stream `recv()`;
 //       `after` is a timer. Losing actor calls are withdrawn or their late
 //       replies discarded.
-//   race [a(), b()]
-//       starts every operand and yields a task for the first to complete;
-//       the losers are cancelled and cleaned up before it is ready.
+//   select { x from a() => x, y from b() => y }
+//       starts both function calls and returns the first result. The other
+//       call is cancelled and cleaned up before the selection returns.
 //
 // Joining all of them instead is batch `fork`, `await fork (a(), b())`: see
 // structured-concurrency.hew, and fan_out_fan_in.hew for it at work.
@@ -15,12 +15,11 @@
 // The replicas sleep to simulate network latency. The delays are far apart,
 // so each winner is the same on every run.
 //
-// Hew features: `select` over actor calls, `after` deadlines, `race`.
+// Hew features: `select` over actor and function calls, `after` deadlines.
 //
 // Run: hew run actors/select-race.hew
 //
-// Output: the first reply, the deadline's fallback, then the race and its
-// winner.
+// Output: the first reply, the deadline's fallback, then the quickest quote.
 //
 // Tests: hew test tests/select_race_test.hew
 
@@ -57,13 +56,12 @@ pub fn lookup_within(replica: Replica, key: string, limit: duration) -> string {
     }
 }
 
-// race returns a task for the first operand to finish; `await` it. The slow
-// supplier is cancelled, so it never prints that it answered.
+// The slow supplier is cancelled before it can print an answer.
 pub fn quickest_quote() -> string {
-    await race [
-        quote("slow supplier", 200ms, 40),
-        quote("fast supplier", 10ms, 42),
-    ]
+    select {
+        price from quote("slow supplier", 200ms, 40) => price,
+        price from quote("fast supplier", 10ms, 42) => price,
+    }
 }
 
 fn main() {
@@ -71,6 +69,6 @@ fn main() {
     let far = spawn Replica { name: "far", latency: 300ms };
     println(f"select, first reply: {first_reply(near, far, "user:7")}");
     println(f"select with deadline: {lookup_within(far, "user:8", 50ms)}");
-    println("race:");
+    println("select, first quote:");
     println(f"  quickest quote: {quickest_quote()}");
 }

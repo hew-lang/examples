@@ -72,5 +72,5 @@ fi
     cd "$REPO_ROOT/applications"
     # Only bootstrap reads HEW_ECOSYSTEM_DIR. Compiler operations resolve the
     # checked workspace paths instead of a second package search override.
-    env -u HEW_ECOSYSTEM_DIR "$HEW_BIN" install --locked
+    env -u HEW_ECOSYSTEM_DIR "$HEW_BIN" pkg install --locked
 )

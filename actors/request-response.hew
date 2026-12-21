@@ -67,7 +67,8 @@ pub actor PriceList {
 pub enum OrderError {
     TooManyUnits;
     Rejected(StockError);
-    Unavailable(ActorError<StockError>);
+    Unavailable(SendError);
+    NoReply(string);
 }
 
 impl Display for OrderError {
@@ -76,17 +77,22 @@ impl Display for OrderError {
             .TooManyUnits => "the order exceeds the maximum unit count",
             .Rejected(why) => f"order rejected: {why}",
             .Unavailable(why) => f"inventory unavailable: {why}",
+            .NoReply(why) => f"inventory did not reply: {why}",
         }
     }
 }
 
 impl Error for OrderError {}
 
-impl From<ActorError<StockError>> for OrderError {
-    fn from(value: ActorError<StockError>) -> OrderError {
+impl<Req> From<ActorError<StockError, Req>> for OrderError {
+    fn from(value: ActorError<StockError, Req>) -> OrderError {
         match value {
             .Failed(why) => .Rejected(why),
-            other => .Unavailable(other),
+            // An order stops at the first failed line. Keep the admission
+            // reason and release any returned request without retrying it.
+            .Rejected(failure) => .Unavailable(failure.reason),
+            .Dead => .Unavailable(.Dead),
+            _ => .NoReply(f"{value}"),
         }
     }
 }

@@ -92,7 +92,7 @@ pub fn route(table: router.Router<Endpoint>, method: string, path: string, body:
         return match error {
             .NotFound => text(404, f"404 Not Found: {path}\n"),
             .MethodNotAllowed(allowed) => text(405, f"405 Method Not Allowed: {method} {path} (allowed: {allowed.join(", ")})\n"),
-            .InvalidPath(_) | .InvalidEncoding(_) => text(400, f"400 Bad Request: {error}\n"),
+            _ => text(400, f"400 Bad Request: {error}\n"),
         };
     };
     match found.value {

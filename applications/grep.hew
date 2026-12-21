@@ -115,8 +115,7 @@ fn reason(e: fs.IoError) -> string {
     match e {
         .NotFound(_) => "no such file",
         .PermissionDenied(_) => "permission denied",
-        // fs.read reports text that is not valid UTF-8 as Other(0).
-        .Other(0) => "not a UTF-8 text file",
+        .InvalidUtf8(_) => "not a UTF-8 text file",
         _ => f"cannot read ({e})",
     }
 }

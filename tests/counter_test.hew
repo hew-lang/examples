@@ -7,8 +7,8 @@ import "../actors/counter.hew";
 #[test]
 fn state_persists_between_calls() {
     let counter = spawn Counter { name: "test" };
-    assert(counter.add(3) == .Ok(3));
-    assert(counter.add(7) == .Ok(10));
+    assert(counter.add(3).expect("actor replied") == 3);
+    assert(counter.add(7).expect("actor replied") == 10);
     assert(counter.total().expect("counter is running") == 10);
     stop(counter);
     stopped(counter);
@@ -19,5 +19,7 @@ fn calls_after_stop_report_dead() {
     let counter = spawn Counter { name: "test" };
     stop(counter);
     stopped(counter);
-    assert(counter.total() == .Err(.Dead));
+    let .Err(.Dead) = counter.total() else {
+        panic("expected a dead actor");
+    };
 }

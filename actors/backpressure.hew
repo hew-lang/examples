@@ -1,10 +1,11 @@
 // backpressure.hew — Bounded mailboxes and what happens when they are full
 //
-// An actor with no `mailbox` clause has an unbounded queue. `mailbox N` bounds
-// it, and an overflow policy says what a full queue does with a one-way
-// submission:
+// By default an actor queues 1,024 messages and parks up to 1,024 callers.
+// `mailbox N waiters M;` sets both limits. A full waiter list refuses the
+// request with `SendError.Full`. Use `mailbox unbounded;` to remove both
+// limits. The overflow policy governs one-way submissions:
 //
-//   mailbox N                       the sender waits for room
+//   mailbox N                       the sender waits if a waiter slot is free
 //   mailbox N overflow fail         the submission is refused
 //   mailbox N overflow coalesce(k)  it replaces a queued message with the same
 //     fallback drop_new             key `k`; with no such message it is dropped

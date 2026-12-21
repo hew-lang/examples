@@ -32,6 +32,8 @@
 // Tests: hew test tests/kv_store_test.hew
 import std.io;
 
+import std.fs;
+
 import std.net;
 
 import std.sort;
@@ -208,12 +210,16 @@ pub machine Transaction {
 // client sends QUIT or hangs up.
 actor Session {
     let store: Store;
-    let lines: Stream<string>;
+    let lines: Stream<Result<string, fs.IoError>>;
     let replies: Sink<bytes>;
     var transaction: Transaction = .Direct;
 
     receive fn run() {
-        while let .Some(line) = lines.recv() {
+        while let .Some(item) = lines.recv() {
+            let line = item handle error {
+                println(f"client read failed: {error}");
+                break;
+            };
             let command = parse(line) handle error {
                 send(f"-ERR {error}");
                 continue;

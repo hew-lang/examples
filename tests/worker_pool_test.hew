@@ -19,13 +19,15 @@ fn lanes_take_every_nth_job() {
 #[test]
 fn poison_job_fails_alone_and_the_lane_carries_on() {
     let pool = spawn Pool;
-    let worker = pool.workers[0];
+    let workers = start_workers(pool);
+    let worker = workers[0];
     let outcomes = run_lane(worker, 0, [12, 13, 14]);
     assert(outcomes.len() == 3);
     assert(outcomes[0].result == .Ok(144));
     match outcomes[1].result {
         .Err(.Trapped(info)) => {
             assert(info.kind == failure.CrashKind.Fault);
+            assert(info.stage == .Some(failure.DeliveryStage.InHandler));
             assert(info.trap == .Some(failure.TrapKind.UserPanic));
             assert(info.message == "job 13 is poison");
         }
@@ -40,9 +42,10 @@ fn poison_job_fails_alone_and_the_lane_carries_on() {
 #[test]
 fn a_crash_leaves_the_other_workers_alone() {
     let pool = spawn Pool;
-    let _ = run_lane(pool.workers[0], 0, [1, 2]);
-    let _ = run_lane(pool.workers[1], 1, [13]);
-    assert(pool.workers[0].completed().expect("worker is running") == 2);
+    let workers = start_workers(pool);
+    let _ = run_lane(workers[0], 0, [1, 2]);
+    let _ = run_lane(workers[1], 1, [13]);
+    assert(workers[0].completed().expect("worker is running") == 2);
     assert(pool.workers.len() == 3);
     stop(pool);
     stopped(pool);

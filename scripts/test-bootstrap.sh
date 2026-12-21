@@ -19,7 +19,7 @@ cat > "$compiler" <<'COMPILER'
 #!/usr/bin/env bash
 set -euo pipefail
 [ "${HEW_ECOSYSTEM_DIR+x}" != x ]
-[ "$*" = 'install --locked' ]
+[ "$*" = 'pkg install --locked' ]
 COMPILER
 chmod +x "$compiler"
 bootstrap() {

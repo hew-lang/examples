@@ -13,10 +13,10 @@
 //   - a trait (`Hittable`) implemented by a sphere and by the whole scene
 //   - `Option` for "the ray missed" and "the ray was absorbed"
 //   - `Display` for formatting a pixel
-//   - a supervised actor pool: `simple_one_for_one` restarts a worker that
-//     crashes, and the pool's members are addressed by index
+//   - a supervised set of renderers with one stable handle per worker
+//     and `one_for_one` restarts
 //   - a generator that queues every row with `fork` and yields the rows back
-//     in order as they finish, failing with the worker's `ActorError`
+//     in order as they finish, reporting a worker failure with its row
 //   - `pub` items that another file imports as a module
 // Run:    hew run ray-tracer/tracer.hew > output.ppm
 // Output: a 400x225 PPM image on stdout
@@ -411,30 +411,40 @@ pub actor RowRenderer {
 // A fixed pool of interchangeable row renderers. A worker that crashes fails
 // the render in progress, and the supervisor replaces it for later renders.
 pub supervisor RenderPool {
-    strategy: simple_one_for_one;
+    strategy: one_for_one;
     intensity: 5 within 10s;
-    pool workers: RowRenderer count: WORKERS;
+    children workers: RowRenderer max: WORKERS restart: permanent;
+}
+
+pub fn start_renderers(pool: RenderPool) -> Vec<RowRenderer> {
+    var workers: Vec<RowRenderer> = [];
+    for _ in 0..WORKERS {
+        workers.push(spawn pool.workers {}.expect("start row renderer"));
+    }
+    workers
 }
 
 // The rows of `frame`, top to bottom. Every row is queued at once, spread over
 // the pool; awaiting them in order yields each row as soon as it and the rows
 // above it are done, while the pool keeps working on the rest.
-pub gen fn render_rows(pool: RenderPool, frame: Frame) -> string fails ActorError<Never> {
-    let workers = pool.workers;
+pub gen fn render_rows(workers: Vec<RowRenderer>, frame: Frame) -> string fails string {
     var rows = [fork workers[0].render(frame, 0)];
     for row in 1..frame.height {
         rows.push(fork workers[row % workers.len()].render(frame, row));
     }
-    for row in rows.into_iter() {
-        yield (await row)?;
+    for (index, row) in rows.into_iter().enumerate() {
+        let pixels = (await row) handle error {
+            return error f"row {index}: {error}";
+        };
+        yield pixels;
     }
 }
 
-fn main() fails ActorError<Never> {
+fn main() fails string {
     let frame = Frame.new(IMAGE_WIDTH, IMAGE_HEIGHT, SAMPLES_PER_PIXEL);
     let pool = spawn RenderPool;
     print(frame.header());
-    for row in render_rows(pool, frame) {
+    for row in render_rows(start_renderers(pool), frame) {
         print(row?);
     }
     stop(pool);

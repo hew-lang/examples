@@ -49,8 +49,8 @@ impl Display for DbError {
 
 impl Error for DbError {}
 
-impl From<ActorError<sqlite.SqliteError>> for DbError {
-    fn from(value: ActorError<sqlite.SqliteError>) -> DbError {
+impl<Req> From<ActorError<sqlite.SqliteError, Req>> for DbError {
+    fn from(value: ActorError<sqlite.SqliteError, Req>) -> DbError {
         match value {
             ActorError.Failed(error) => DbError.Rejected(sqlite.error_message(error)),
             _ => DbError.NoReply,

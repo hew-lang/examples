@@ -7,7 +7,7 @@ import "../ray-tracer/tracer.hew";
 fn render(frame: Frame) -> Vec<string> {
     let pool = spawn RenderPool;
     var rows: Vec<string> = [];
-    for row in render_rows(pool, frame) {
+    for row in render_rows(start_renderers(pool), frame) {
         rows.push(row.expect("a worker rendered the row"));
     }
     stop(pool);

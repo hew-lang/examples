@@ -3,7 +3,7 @@
 // `actor |params| -> Reply { body }` declares an anonymous actor with one
 // handler and spawns it. The expression's value is a handle of type
 // `actor(Msg) -> Reply`; calling it like a function is a completion call that
-// waits and yields `Result<Reply, ActorError>`, exactly like a named actor's
+// waits and yields `Result<Reply, ActorError<Never, Req>>`, exactly like a named actor's
 // handler. Captured values are copied into the new actor as its private state;
 // Writing a captured name makes its copy mutable, so the actor keeps a running
 // total across calls while the enclosing binding stays as it was.
