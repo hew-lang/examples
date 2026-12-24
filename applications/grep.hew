@@ -120,17 +120,6 @@ fn reason(e: fs.IoError) -> string {
     }
 }
 
-// The lines of `text`. A final newline ends the last line rather than
-// starting an empty one, and an empty file has no lines at all, as `grep -v`
-// and `grep -c` expect.
-pub fn lines_of(text: string) -> Vec<string> {
-    var lines = text.lines();
-    if text.is_empty() || text.ends_with("\n") {
-        let _ = lines.pop();
-    }
-    lines
-}
-
 // Search one file, print what it selects, and return how many lines were
 // selected.
 fn search(path: string, opts: Options, pattern: string) -> i64 fails fs.IoError {
@@ -140,7 +129,7 @@ fn search(path: string, opts: Options, pattern: string) -> i64 fails fs.IoError 
         false => "",
     };
     var selected = 0;
-    for (index, line) in iter.enumerate(lines_of(text).iter()) {
+    for (index, line) in iter.enumerate(text.lines().iter()) {
         if opts.query.matches_pattern(line, pattern) {
             selected += 1;
             if !opts.count_only {
