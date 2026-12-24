@@ -9,10 +9,10 @@ license = "MIT OR Apache-2.0"
 # `hew pkg install --locked` resolves these dependencies inside that workspace.
 # They back sqlite_demo, csv_pg_stats, image_batch and blog_cms.
 [dependencies]
-"hew.db.sql" = "0.7.3"
-"hew.db.sqlite" = "0.7.5"
-"hew.db.postgres" = "0.7.5"
-"hew.image.magick" = "0.7.4"
-"hew.math.stats" = "0.7.3"
+"hew.db.sql" = "0.15.0"
+"hew.db.sqlite" = "0.15.0"
+"hew.db.postgres" = "0.15.0"
+"hew.image.magick" = "0.7.5"
+"hew.math.stats" = "0.7.4"
 "hew.template" = "0.7.3"
-"hew.net.http" = "0.7.4"
+"hew.net.http" = "0.7.5"
