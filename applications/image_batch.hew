@@ -58,8 +58,8 @@ impl Display for JobError {
 
 impl Error for JobError {}
 
-impl From<ActorError<magick.MagickError>> for JobError {
-    fn from(value: ActorError<magick.MagickError>) -> JobError {
+impl<Req> From<ActorError<magick.MagickError, Req>> for JobError {
+    fn from(value: ActorError<magick.MagickError, Req>) -> JobError {
         match value {
             ActorError.Failed(error) => JobError.Image(magick.error_message(error)),
             _ => JobError.NoReply,

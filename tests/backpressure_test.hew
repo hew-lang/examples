@@ -1,5 +1,5 @@
 // backpressure_test.hew — Tests for actors/backpressure.hew: a full
-// `overflow fail` mailbox refuses and keeps the request for a retry, and a
+// `overflow: fail` mailbox refuses and keeps the request for a retry, and a
 // full `coalesce` mailbox replaces queued readings by key.
 //
 // Run: hew test tests/backpressure_test.hew

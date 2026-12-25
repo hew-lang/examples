@@ -5,7 +5,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 HEW_BIN="$(command -v "${HEW_BIN:-hew}" || true)"
 # Keep application sources at the revision used by the locked packages.
-ECOSYSTEM_REV="4e8b013708fdee07e57d474dcbfef68afac13538"
+ECOSYSTEM_REV="ab1096e36eac08324608eadf8fcd78d93018025c"
 
 if [ -z "$HEW_BIN" ] || [ ! -x "$HEW_BIN" ]; then
     echo "error: no Hew compiler found; put hew on PATH or set HEW_BIN." >&2
@@ -72,5 +72,5 @@ fi
     cd "$REPO_ROOT/applications"
     # Only bootstrap reads HEW_ECOSYSTEM_DIR. Compiler operations resolve the
     # checked workspace paths instead of a second package search override.
-    env -u HEW_ECOSYSTEM_DIR "$HEW_BIN" install --locked
+    env -u HEW_ECOSYSTEM_DIR "$HEW_BIN" pkg install --locked
 )

@@ -38,10 +38,19 @@ actor Averager {
 
     // Pulls `wanted` readings from the sensor, one at a time.
     receive fn drain(source: Sensor, wanted: i64) -> i64 {
-        for value in source.readings(wanted) {
-            total += value;
-            count += 1;
-            println(f"  reading {count}: {value} (running total {total})");
+        // Each item is a `Result`: the sensor can fail or crash mid-stream.
+        for item in source.readings(wanted) {
+            match item {
+                .Ok(value) => {
+                    total += value;
+                    count += 1;
+                    println(f"  reading {count}: {value} (running total {total})");
+                }
+                .Err(e) => {
+                    println(f"  sensor stopped: {e:?}");
+                    break;
+                }
+            }
         }
         count
     }

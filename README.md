@@ -22,14 +22,14 @@ minus one and run it again to issue a second warning.
 | Example | Description | Test |
 |---------|-------------|------|
 | [counter.hew](actors/counter.hew) | Your first actor: owned state, `let` and `var` fields, one handler at a time | [counter_test](tests/counter_test.hew) |
-| [request-response.hew](actors/request-response.hew) | Replies, typed failures (`ActorError<E>`) and concurrent asks | [request_response_test](tests/request_response_test.hew) |
+| [request-response.hew](actors/request-response.hew) | Replies, typed failures (`ActorError<E, Req>`) and concurrent asks | [request_response_test](tests/request_response_test.hew) |
 | [pipeline.hew](actors/pipeline.hew) | A chain of actors where replies and failures flow back | [pipeline_test](tests/pipeline_test.hew) |
 | [lambda-actors.hew](actors/lambda-actors.hew) | Inline actors written like closures, with inferred private mutable state | — |
 | [backpressure.hew](actors/backpressure.hew) | Bounded mailboxes and what happens when they are full | [backpressure_test](tests/backpressure_test.hew) |
 | [channels.hew](actors/channels.hew) | A bounded `stream.pipe` between two concurrent tasks | — |
 | [chat-room.hew](actors/chat-room.hew) | Broadcasting to actors held in a collection | [chat_room_test](tests/chat_room_test.hew) |
 | [presence.hew](actors/presence.hew) | Track who is online by monitoring connection actors | [presence_test](tests/presence_test.hew) |
-| [select-race.hew](actors/select-race.hew) | First of several: `select` with `after` deadlines, and `race` | [select_race_test](tests/select_race_test.hew) |
+| [select-race.hew](actors/select-race.hew) | First reply or completion with `select` and `after` deadlines | [select_race_test](tests/select_race_test.hew) |
 | [structured-concurrency.hew](actors/structured-concurrency.hew) | `scope`, `fork`, `await` and deadlines | [structured_concurrency_test](tests/structured_concurrency_test.hew) |
 | [fan_out_fan_in.hew](actors/fan_out_fan_in.hew) | Scatter work across actors, gather the replies: a MapReduce word count | [fan_out_fan_in_test](tests/fan_out_fan_in_test.hew) |
 | [producer_consumer.hew](actors/producer_consumer.hew) | A consumer pulling a `receive gen fn` stream from a producer actor | — |
@@ -43,7 +43,7 @@ minus one and run it again to issue a second warning.
 | [supervision-basics.hew](supervision/supervision-basics.hew) | Supervisors, restart strategies and crash hooks | [supervision_basics_test](tests/supervision_basics_test.hew) |
 | [nested-supervisors.hew](supervision/nested-supervisors.hew) | A supervision tree and escalation to the parent | — |
 | [service-stack.hew](supervision/service-stack.hew) | `rest_for_one`: restart a service and what depends on it | [service_stack_test](tests/service_stack_test.hew) |
-| [worker-pool.hew](supervision/worker-pool.hew) | A supervised `pool` of interchangeable workers | [worker_pool_test](tests/worker_pool_test.hew) |
+| [worker-pool.hew](supervision/worker-pool.hew) | Supervised `children` with one handle per worker | [worker_pool_test](tests/worker_pool_test.hew) |
 
 ## Language Features
 
@@ -189,7 +189,7 @@ make help                  # list all targets and variables
 `make` uses the `hew` found on your `PATH`; set `HEW_BIN=/path/to/hew` to use
 another compiler. Applications marked "ecosystem" depend on the source packages
 in the root virtual workspace. `make packages` prepares `.hew/ecosystem` and
-runs `hew install --locked` for `applications/` and `apps/job_service/`; no registry publication or
+runs `hew pkg install --locked` for `applications/` and `apps/job_service/`; no registry publication or
 signing key is needed. Building an application or running `make check` prepares
 those dependencies automatically.
 
@@ -201,7 +201,7 @@ locked source paths. Without that setting, bootstrap clones the pinned revision
 into `.hew/ecosystem-source`. Setup requires git, rsync, a Rust toolchain and
 pkg-config; `image_batch` also needs ImageMagick (MagickWand).
 
-CI uses the Hew 0.14.0 SDK. Bootstrap pins an immutable ecosystem source
+CI uses the Hew 0.15.0 SDK. Bootstrap pins an immutable ecosystem source
 commit with the package versions required by the applications, which
 `applications/hew.toml` and `apps/job_service/hew.toml` list. Set `HEW_BIN` to
 a matching compiler for local checks; `HEW_ECOSYSTEM_DIR` selects a local

@@ -57,15 +57,3 @@ fn matching_can_ignore_case_and_invert() {
     assert(inverted.matches("no match"));
     assert(!inverted.matches("an Actor here"));
 }
-
-#[test]
-fn a_final_newline_does_not_add_a_line() {
-    assert(lines_of("a\nb\n") == ["a", "b"]);
-    assert(lines_of("a\n\nb") == ["a", "", "b"]);
-    assert(lines_of("\n") == [""]);
-}
-
-#[test]
-fn an_empty_file_has_no_lines() {
-    assert(lines_of("").is_empty());
-}

@@ -12,13 +12,14 @@
 //   anything else       404, or 405 naming the allowed methods
 //
 // Hew features:
-//   - `http.listen(addr)` and `server.accept()` for a blocking accept loop
+//   - `http.listen(addr)` and `for req in server.incoming()`, which ends when
+//     Ctrl-C or SIGTERM asks the program to stop
 //   - `std.net.http.router`: a route table whose values are an `Endpoint`
 //     enum, with a `{name}` path parameter and 404 / 405 answers for free
 //   - `match` on the matched endpoint, `handle` on the routing error
 //   - a `Reply` record that separates deciding the answer from sending it
-//   - a `ServerError` enum for failures that stop the server; a
-//     failed reply is logged and the server carries on
+//   - `.context(..)?` when the port cannot be bound; a body that is not text gets
+//     a 400, and a failed reply is logged, so one client cannot stop the server
 // Run:
 //   hew run networking/http-server.hew            (port 8080)
 //   hew run networking/http-server.hew -- 9090    (any port)
@@ -47,28 +48,6 @@ pub type Reply {
     body: string;
 }
 
-enum ServerError {
-    Listen { port: string; cause: net.NetError; }
-    Request(net.NetError);
-}
-
-impl Display for ServerError {
-    fn fmt(self) -> string {
-        match self {
-            .Listen { port, cause } => f"cannot listen on port {port}: {cause}",
-            .Request(cause) => f"could not read request: {cause}",
-        }
-    }
-}
-
-impl Error for ServerError {}
-
-impl From<net.NetError> for ServerError {
-    fn from(value: net.NetError) -> ServerError {
-        .Request(value)
-    }
-}
-
 fn text(status: i64, body: string) -> Reply {
     Reply { status, content_type: "text/plain; charset=utf-8", body }
 }
@@ -92,7 +71,7 @@ pub fn route(table: router.Router<Endpoint>, method: string, path: string, body:
         return match error {
             .NotFound => text(404, f"404 Not Found: {path}\n"),
             .MethodNotAllowed(allowed) => text(405, f"405 Method Not Allowed: {method} {path} (allowed: {allowed.join(", ")})\n"),
-            .InvalidPath(_) | .InvalidEncoding(_) => text(400, f"400 Bad Request: {error}\n"),
+            _ => text(400, f"400 Bad Request: {error}\n"),
         };
     };
     match found.value {
@@ -106,27 +85,30 @@ pub fn route(table: router.Router<Endpoint>, method: string, path: string, body:
     }
 }
 
+fn read_body(req: http.Request, method: string) -> string fails net.NetError {
+    match method {
+        "POST" => req.body("utf-8")?,
+        _ => "",
+    }
+}
+
 // A failing `main` prints `error: ...` to stderr and exits with status 1.
-fn main() fails ServerError {
+fn main() fails dyn Error {
     let port = os.args().get(1) ?? "8080";
-    let server = http.listen(f":{port}") handle cause {
-        return error .Listen { port, cause };
-    };
+    let server = http.listen(f":{port}").context(f"cannot listen on port {port}")?;
     let table = route_table();
     println(f"Listening on http://localhost:{port}");
     println("Routes: GET /  GET /hello/{name}  GET /health  POST /echo");
     println("Press Ctrl-C to stop.");
     var served = 0;
-    loop {
-        let req = server.accept()?;
+    for req in server.incoming() {
         served += 1;
         let method = req.method();
         let path = req.path();
-        let body = match method {
-            "POST" => req.body("utf-8")?,
-            _ => "",
+        let reply = match read_body(req, method) {
+            .Ok(body) => route(table, method, path, body, served),
+            .Err(error) => text(400, f"400 Bad Request: {error}\n"),
         };
-        let reply = route(table, method, path, body, served);
         println(f"  {method} {path} -> {reply.status}");
         req.respond(reply.status, reply.content_type, reply.body) handle error {
             println(f"  could not reply: {error}");

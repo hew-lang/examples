@@ -93,7 +93,7 @@ all: packages $(BINARIES)
 
 packages:
 	@HEW_BIN="$(HEW_BIN)" HEW_ECOSYSTEM_DIR="$(HEW_ECOSYSTEM_DIR)" scripts/bootstrap-packages.sh
-	@cd apps/job_service && $(HEW_RUN) install --locked
+	@cd apps/job_service && $(HEW_RUN) pkg install --locked
 
 build/applications/blog_cms build/applications/sqlite_demo build/applications/csv_pg_stats build/applications/image_batch: | packages
 

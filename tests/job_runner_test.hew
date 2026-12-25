@@ -17,19 +17,19 @@ supervisor CrashRecovery {
 
 #[test]
 fn a_reply_finishes_the_job() {
-    assert(decide(2, .Ok(7)) == Status.Done { value: 7, attempts: 2 });
+    assert(decide<Never>(2, .Ok(7)) == Status.Done { value: 7, attempts: 2 });
 }
 
 #[test]
 fn transient_errors_retry_until_the_limit() {
-    let busy: Result<i64, ActorError<WorkError>> = .Err(.Failed(.Transient("busy")));
+    let busy: Result<i64, ActorError<WorkError, Never>> = .Err(.Failed(.Transient("busy")));
     assert(decide(1, busy) == Status.Waiting { attempts: 1 });
     assert(decide(MAX_ATTEMPTS, busy) == Status.Failed { reason: "busy", attempts: MAX_ATTEMPTS });
 }
 
 #[test]
 fn permanent_errors_fail_at_once() {
-    assert(decide(1, .Err(.Failed(.Permanent("bad")))) == Status.Failed { reason: "bad", attempts: 1 });
+    assert(decide<Never>(1, .Err(.Failed(.Permanent("bad")))) == Status.Failed { reason: "bad", attempts: 1 });
 }
 
 #[test]
@@ -44,7 +44,7 @@ fn a_crash_retries_on_the_replacement() {
 
 #[test]
 fn a_dead_worker_fails_the_job() {
-    let failed = match decide(1, .Err(.Dead)) {
+    let failed = match decide<Never>(1, .Err(.Dead)) {
         .Failed { attempts, .. } => attempts == 1,
         _ => false,
     };

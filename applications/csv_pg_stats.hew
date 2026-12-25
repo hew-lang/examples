@@ -63,8 +63,8 @@ impl Display for ReportError {
 
 impl Error for ReportError {}
 
-impl From<ActorError<postgres.PostgresError>> for ReportError {
-    fn from(value: ActorError<postgres.PostgresError>) -> ReportError {
+impl<Req> From<ActorError<postgres.PostgresError, Req>> for ReportError {
+    fn from(value: ActorError<postgres.PostgresError, Req>) -> ReportError {
         match value {
             ActorError.Failed(error) => ReportError.Database(postgres.error_message(error)),
             _ => ReportError.NoReply,

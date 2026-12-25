@@ -49,7 +49,7 @@ fn main() {
     // Fan in: merge every partial count. A mapper that failed is reported and
     // skipped rather than losing the whole job.
     var totals: HashMap<string, i64> = HashMap.new();
-    for (i, partial) in partials.iter().enumerate() {
+    for (i, partial) in partials.into_iter().enumerate() {
         match partial {
             .Ok(counts) => {
                 println(f"mapper {i + 1}: {counts.len()} distinct words");
