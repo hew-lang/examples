@@ -1,0 +1,276 @@
+// access_log.hew — Summarize a web server's access log
+//
+// Reads a log in the Common Log Format that Apache and nginx write:
+//
+//   203.0.113.9 - - [14/Dec/2026:09:00:02 +0000] "GET /docs HTTP/1.1" 200 5120
+//
+// and prints the visits, the busiest pages or the hours with server errors. A visit
+// is a run of requests from one address with no gap longer than 30 minutes.
+// Lines that do not parse are counted, not fatal: real logs hold a few.
+//
+// The log is read one line at a time and visits come out as they end, so the
+// file can be larger than memory.
+//
+// Hew features:
+//   - `re"..." as m`: each named group becomes a field, `m.path`
+//   - an iterator of its own: `Visits` implements `Iterator` over any iterator
+//     of requests
+//   - `where I.Item: Row`: a bound on what an iterator yields
+//   - `std.time.datetime` parses and formats timestamps, `std.fmt` numbers
+//
+// Run:
+//   hew run applications/access_log.hew                        (visits in a built-in sample)
+//   hew run applications/access_log.hew -- pages access.log    (or visits, or errors)
+//
+// Tests: hew test tests/access_log_test.hew
+import std.fmt;
+
+import std.fs;
+
+import std.io;
+
+import std.math;
+
+import std.os;
+
+import std.sort;
+
+import std.stream;
+
+import std.time.datetime;
+
+import std.vec;
+
+const VISIT_GAP_SECS: i64 = 30 * 60;
+
+pub type Request {
+    client: string;
+    at: timestamp;
+    path: string;
+    status: i64;
+    size: i64;
+}
+
+// "14/Dec/2026:09:00:02 +0000" as a timestamp.
+fn parse_time(text: string) -> Option<timestamp> {
+    match datetime.parse(text, "%d/%b/%Y:%H:%M:%S %z") {
+        .Ok(at) => .Some(at),
+        .Err(_) => .None,
+    }
+}
+
+pub fn parse(line: string) -> Option<Request> {
+    match line {
+        re"^(?P<client>\S+) \S+ \S+ \[(?P<time>[^\]]+)\] \"\S+ (?P<path>\S+)[^\"]*\" (?P<status>\d{3}) (?P<size>\d+|-)" as m => {
+            let at = parse_time(m.time)?;
+            // Apache writes `-` when it sent no body.
+            let size = m.size.to_int() handle _ { 0 };
+            .Some(Request { client: m.client, at, path: m.path, status: m.status.to_int().ok()?, size })
+        }
+        _ => .None,
+    }
+}
+
+// ── Visits ────────────────────────────────────────────────────────────
+pub type Visit {
+    client: string;
+    start: timestamp;
+    end: timestamp;
+    requests: i64;
+}
+
+// The visits in a stream of requests that is in time order. A visit comes out
+// when a request shows that it has ended, and the rest at the end of input.
+pub type Visits<I: Iterator<Item = Request>> {
+    requests: I;
+    open: HashMap<string, Visit>;
+    remaining: Vec<Visit>;
+}
+
+pub fn visits<I: Iterator<Item = Request>>(consume requests: I) -> Visits<I> {
+    Visits { requests, open: HashMap.new(), remaining: [] }
+}
+
+impl<I: Iterator<Item = Request>> Iterator for Visits<I> {
+    type Item = Visit;
+
+    fn next(var self) -> Option<Visit> {
+        while let .Some(request) = self.requests.next() {
+            let previous = self.open.get(request.client);
+            let started = Visit { client: request.client, start: request.at, end: request.at, requests: 1 };
+            match previous {
+                .Some(visit) => {
+                    if datetime.diff_secs(request.at, visit.end) > VISIT_GAP_SECS {
+                        self.open.insert(request.client, started);
+                        return .Some(visit);
+                    }
+                    self.open.insert(request.client, Visit { ..visit, end: request.at, requests: visit.requests + 1 });
+                }
+                .None => self.open.insert(request.client, started),
+            }
+        }
+        if self.remaining.is_empty() {
+            self.remaining = sort.sort_by(self.open.values(), |a: Visit, b: Visit| datetime.diff_secs(a.start, b.start) > 0);
+            self.open.clear();
+        }
+        if self.remaining.is_empty() { .None } else { .Some(self.remaining.pop()) }
+    }
+}
+
+// ── Reports ───────────────────────────────────────────────────────────
+pub trait Row {
+    fn cells(self) -> Vec<string>;
+}
+
+impl Row for Visit {
+    fn cells(self) -> Vec<string> {
+        let start = datetime.format(self.start, "%b %d %H:%M") handle cause { f"{cause}" };
+        let minutes = datetime.diff_secs(self.end, self.start) as f64 / 60.0;
+        [self.client, start, f"{fmt.fixed(minutes, 1)} min", f"{self.requests} requests"]
+    }
+}
+
+pub type Page {
+    path: string;
+    requests: i64;
+    size: i64;
+}
+
+impl Row for Page {
+    fn cells(self) -> Vec<string> {
+        [self.path, f"{self.requests} requests", f"{fmt.fixed(self.size as f64 / 1024.0, 1)} KiB"]
+    }
+}
+
+pub type Hour {
+    label: string;
+    errors: i64;
+}
+
+impl Row for Hour {
+    fn cells(self) -> Vec<string> {
+        [self.label, f"{self.errors} errors"]
+    }
+}
+
+// The rows as text, with each column as wide as its widest cell.
+pub fn table<I: Iterator>(consume var rows: I) -> string where I.Item: Row {
+    var lines: Vec<Vec<string>> = [];
+    var widths: Vec<i64> = [];
+    while let .Some(row) = rows.next() {
+        let cells = row.cells();
+        for i in 0..cells.len() {
+            if i == widths.len() {
+                widths.push(0);
+            }
+            widths[i] = math.max(widths[i], cells[i].len());
+        }
+        lines.push(cells);
+    }
+    var text = "";
+    for cells in lines {
+        var line = " ";
+        for i in 0..cells.len() {
+            line += " " + cells[i].pad_right(widths[i] + 1, ' ');
+        }
+        text += line.trim_end() + "\n";
+    }
+    text
+}
+
+// The most requested pages, busiest first.
+pub fn busiest<I: Iterator<Item = Request>>(consume var requests: I, count: i64) -> Vec<Page> {
+    var pages: HashMap<string, Page> = HashMap.new();
+    while let .Some(request) = requests.next() {
+        let page = pages.get(request.path) ?? Page { path: request.path, requests: 0, size: 0 };
+        pages.insert(request.path, Page { ..page, requests: page.requests + 1, size: page.size + request.size });
+    }
+    let sorted = sort.sort_by(pages.values(), |a: Page, b: Page| a.requests > b.requests || (a.requests == b.requests && a.path < b.path));
+    sorted.into_iter().take(count).collect()
+}
+
+// The hours in which the server answered with a 5xx status, in log order.
+pub fn error_hours<I: Iterator<Item = Request>>(consume var requests: I) -> Vec<Hour> {
+    var hours: Vec<Hour> = [];
+    while let .Some(request) = requests.next() {
+        if request.status < 500 {
+            continue;
+        }
+        let label = datetime.format(request.at, "%b %d %H:00") handle cause { f"{cause}" };
+        match vec.last(hours) {
+            .Some(hour) if hour.label == label => hours.set(hours.len() - 1, Hour { label, errors: hour.errors + 1 }),
+            _ => hours.push(Hour { label, errors: 1 }),
+        }
+    }
+    hours
+}
+
+pub const SAMPLE: string = "203.0.113.9 - - [14/Dec/2026:09:00:02 +0000] \"GET / HTTP/1.1\" 200 5120
+203.0.113.9 - - [14/Dec/2026:09:01:40 +0000] \"GET /docs HTTP/1.1\" 200 18233
+198.51.100.4 - ana [14/Dec/2026:09:02:11 +0000] \"POST /login HTTP/1.1\" 302 -
+198.51.100.4 - ana [14/Dec/2026:09:02:12 +0000] \"GET /account HTTP/1.1\" 500 311
+\x16\x03\x01
+198.51.100.4 - ana [14/Dec/2026:09:04:55 +0000] \"GET /account HTTP/1.1\" 200 2210
+203.0.113.9 - - [14/Dec/2026:10:15:00 +0000] \"GET /docs HTTP/1.1\" 200 18233
+203.0.113.9 - - [14/Dec/2026:10:15:30 +0000] \"GET /docs/install HTTP/1.1\" 503 97
+";
+
+// The requests in a log. Unparsable lines are reported on stderr at the end.
+pub gen fn requests<I: Iterator<Item = string>>(consume var lines: I) -> Request {
+    var skipped = 0;
+    while let .Some(line) = lines.next() {
+        match parse(line) {
+            .Some(request) => yield request,
+            .None => {
+                skipped += 1;
+            }
+        }
+    }
+    if skipped > 0 {
+        let _ = io.write_err(f"skipped {skipped} lines that are not log entries\n");
+    }
+}
+
+// The lines of `file`, or of the sample without one. A read failure ends the
+// input, so the report covers what was read.
+gen fn lines(consume file: Option<stream.Stream<Result<bytes, fs.IoError>>>) -> string {
+    match file {
+        .Some(log) => {
+            for item in log.lines() {
+                let line = item handle cause {
+                    let _ = io.write_err(f"stopped reading: {cause}\n");
+                    return;
+                };
+                yield line;
+            }
+        }
+        .None => {
+            for line in SAMPLE.lines() {
+                yield line;
+            }
+        }
+    }
+}
+
+fn main() -> i32 {
+    let args = os.args();
+    var file: Option<stream.Stream<Result<bytes, fs.IoError>>> = .None;
+    if let .Some(path) = args.get(2) {
+        file = .Some(stream.open(path) handle cause {
+            let _ = io.write_err(f"cannot read {path}: {cause}\n");
+            return 1;
+        });
+    }
+    let entries = requests(lines(file));
+    let report = match args.get(1) ?? "visits" {
+        "visits" => table(visits(entries)),
+        "pages" => table(busiest(entries, 10).into_iter()),
+        "errors" => table(error_hours(entries).into_iter()),
+        _ => {
+            let _ = io.write_err("usage: access_log [visits | pages | errors] [FILE]\n");
+            return 2;
+        }
+    };
+    print(report);
+    0
+}

@@ -1,0 +1,194 @@
+// procfile.hew — Run a project's processes together, as foreman does
+//
+// Reads a Procfile, a list of `name: command` lines such as
+//
+//   web: python3 -m http.server 8000
+//   worker: ./worker --queue mail
+//
+// and starts every command in a shell. Each line a process prints appears
+// with its name in front. When one process exits, or on Ctrl-C, the others are
+// asked to terminate and get five seconds before they are killed. The exit
+// status is that of the first process to end, so a script can tell whether the
+// group failed.
+//
+// Hew features:
+//   - `process.start` with piped output, read as a stream of lines
+//   - `select` between "a process ended" and "the user pressed Ctrl-C"
+//   - `scope within`: a time limit on a clean shutdown
+//   - a `Child` is a resource: one still running is killed when it is released
+//   - `re"..." as m`: named groups become fields of the match
+//
+// Run:
+//   printf 'tick: while sleep 1; do echo tick; done\njob: sleep 3; echo done\n' > Procfile
+//   hew run applications/procfile.hew              (./Procfile)
+//   hew run applications/procfile.hew -- dev.proc  (another file)
+//
+// Tests: hew test tests/procfile_test.hew
+import std.fs;
+
+import std.io;
+
+import std.math;
+
+import std.os;
+
+import std.process;
+
+import std.stream;
+
+const GRACE: duration = 5s;
+
+// How long to go on printing after a process ends. Something it started may
+// still hold its output open.
+const DRAIN: duration = 200ms;
+
+pub type Entry {
+    name: string;
+    command: string;
+}
+
+pub fn parse(text: string) -> Vec<Entry> fails string {
+    var entries: Vec<Entry> = [];
+    var number = 0;
+    for line in text.lines() {
+        number += 1;
+        match line {
+            re"^\s*(#.*)?$" => {}
+            re"^(?P<name>[A-Za-z0-9_-]+):\s*(?P<command>.+)$" as m => entries.push(Entry { name: m.name, command: m.command }),
+            _ => return error f"line {number}: expected `name: command`",
+        }
+    }
+    entries
+}
+
+pub type Ended {
+    name: string;
+    outcome: Result<process.ExitStatus, process.ProcessError>;
+}
+
+fn print_lines(consume output: stream.Stream<Result<bytes, fs.IoError>>, label: string) {
+    for line in output.lines() {
+        let text = line handle _ {
+            return;
+        };
+        println(f"{label} | {text}");
+    }
+}
+
+fn print_both(consume stdout: stream.Stream<Result<bytes, fs.IoError>>, consume stderr: stream.Stream<Result<bytes, fs.IoError>>, label: string) {
+    fork print_lines(stderr, label);
+    print_lines(stdout, label);
+}
+
+// Prints until both streams end, or a little after `exited` does.
+fn print_output(consume stdout: stream.Stream<Result<bytes, fs.IoError>>, consume stderr: stream.Stream<Result<bytes, fs.IoError>>, label: string, consume exited: stream.Stream<()>) {
+    select {
+        _ from print_both(stdout, stderr, label) => {}
+        _ from settled(exited) => {}
+    }
+}
+
+fn settled(consume exited: stream.Stream<()>) {
+    let _ = exited.recv();
+    sleep(DRAIN);
+}
+
+// Waits for the process to end by itself or for a request to stop it.
+fn finish(child: process.Child, stop: stream.Stream<()>) -> process.ExitStatus fails process.ProcessError {
+    let exited: Option<Result<process.ExitStatus, process.ProcessError>> = select {
+        status from child.wait() => .Some(status),
+        _ from stop.recv() => .None,
+    };
+    if let .Some(status) = exited {
+        return status?;
+    }
+    child.terminate()?;
+    let graceful: Option<Result<process.ExitStatus, process.ProcessError>> = select {
+        status from child.wait() => .Some(status),
+        after GRACE => .None,
+    };
+    if let .Some(status) = graceful {
+        return status?;
+    }
+    child.kill()?;
+    child.wait()?
+}
+
+fn run(entry: Entry, label: string, stop: stream.Stream<()>) -> process.ExitStatus fails process.ProcessError {
+    var command = process.command("sh", ["-c", entry.command]);
+    command.stdin = .Null;
+    command.stdout = .Piped;
+    command.stderr = .Piped;
+    let child = process.start(command)?;
+    let stdout = child.stdout()?;
+    let stderr = child.stderr()?;
+    let (exit, exited): (stream.Sink<()>, stream.Stream<()>) = stream.pipe(0).expect("create pipe");
+    let printing = fork print_output(stdout, stderr, label, exited);
+    let status = finish(child, stop)?;
+    exit.close();
+    await printing;
+    status
+}
+
+fn supervise(entry: Entry, label: string, stop: stream.Stream<()>, ended: stream.Sink<Ended>) {
+    let outcome = run(entry, label, stop);
+    let _ = ended.send(Ended { name: entry.name, outcome });
+}
+
+fn describe(end: Ended) -> string {
+    match end.outcome {
+        .Ok(status) => f"{end.name} ended: {status}",
+        .Err(cause) => f"{end.name} failed: {cause}",
+    }
+}
+
+// Runs every entry until one ends or `interrupt` yields, stops the rest and
+// returns what ended first, or `None` for an interrupt.
+pub fn run_all(entries: Vec<Entry>, interrupt: stream.Stream<()>) -> Option<Ended> {
+    let (ended, ends): (stream.Sink<Ended>, stream.Stream<Ended>) = stream.pipe(entries.len()).expect("create pipe");
+    let width = entries.iter().map(|entry| entry.name.len()).fold(0, |a: i64, b: i64| math.max(a, b));
+    scope {
+        var stops: Vec<stream.Sink<()>> = [];
+        for entry in entries {
+            let (stop, stopping): (stream.Sink<()>, stream.Stream<()>) = stream.pipe(1).expect("create pipe");
+            stops.push(stop);
+            fork supervise(entry, entry.name.pad_right(width, ' '), stopping, ended.clone());
+        }
+        let first = select {
+            end from ends.recv() => end,
+            _ from interrupt.recv() => .None,
+        };
+        if let .Some(end) = first {
+            println(describe(end));
+        }
+        for stop in stops.into_iter() {
+            // A process that has already ended is not listening.
+            let _ = stop.send(());
+        }
+        first
+    }
+}
+
+fn main() -> i32 {
+    let path = os.args().get(1) ?? "Procfile";
+    let text = fs.read(path) handle cause {
+        let _ = io.write_err(f"cannot read {path}: {cause}\n");
+        return 2;
+    };
+    let entries = parse(text) handle cause {
+        let _ = io.write_err(f"{path}: {cause}\n");
+        return 2;
+    };
+    if entries.is_empty() {
+        let _ = io.write_err(f"{path} names no processes\n");
+        return 2;
+    }
+    match run_all(entries, os.shutdown_signal()) {
+        .None => 0,
+        .Some(end) => match end.outcome {
+            .Ok(.Exited(code)) => code as i32,
+            .Ok(.Signalled(signal)) => 128 + signal as i32,
+            .Err(_) => 1,
+        }
+    }
+}

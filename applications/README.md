@@ -26,6 +26,8 @@ HEW_ECOSYSTEM_DIR=../ecosystem make build/applications/<name>
 | [lz77](#lz77hew) | LZ77 compression | token enum, overlapping copies, a decoder that fails on corrupt input |
 | [ascii_art](#ascii_arthew) | PPM image to ASCII art | `gen fn` tokenizer, `PpmError`, block averaging |
 | [grep](#grephew) | Fixed-string file search with `-i`, `-v` and `-c` | `std.cli` flags, per-file `handle` on `fs.IoError`, grep exit codes |
+| [access_log](#access_loghew) | Web server access log reports | `re"..." as m`, an `Iterator` of its own, `std.time.datetime`, `std.fmt` |
+| [procfile](#procfilehew) | Process runner for a Procfile | `process.start`, `select`, `scope within`, SIGTERM then SIGKILL |
 | [word_freq](#word_freqhew) | Most frequent words in a text | `HashMap`, `HashSet`, `sort.sort_by` |
 | [wordsearch](#wordsearchhew) | Word search puzzle generator | `Option` grid lookups, direction table, seeded randomness |
 | [file-io](#file-iohew) | Count lines and save a report | UTF-8 input, atomic writes and a new output directory |
@@ -125,6 +127,39 @@ none was, 2 on an error.
 hew run applications/grep.hew -- [-i] [-v] [-c] <pattern> <file>...
 hew run applications/grep.hew -- -i import applications/grep.hew
 ```
+
+---
+
+## access_log.hew
+
+Reads an access log in the Common Log Format and prints one of three reports:
+visits (requests from one address with no gap over 30 minutes), the busiest
+pages, or the hours with server errors. Named groups in one `re"..."` pattern
+become the fields of a request. The log is read a line at a time and `Visits`
+is an iterator, so the file can be larger than memory.
+
+```bash
+hew run applications/access_log.hew                      # visits in a built-in sample
+hew run applications/access_log.hew -- pages access.log
+hew run applications/access_log.hew -- errors access.log
+```
+
+---
+
+## procfile.hew
+
+Starts every command in a Procfile and prints their output with each process's
+name in front. When one ends, or on Ctrl-C, the others get SIGTERM and five
+seconds to finish before they are killed. The exit status is that of the first
+process to end.
+
+```bash
+printf 'tick: while sleep 1; do echo tick; done\njob: sleep 3; echo done\n' > Procfile
+hew run applications/procfile.hew
+```
+
+A process that a command leaves running in the background is not stopped. Start
+the program itself, with `exec` if the command needs a shell first.
 
 ---
 

@@ -1,0 +1,53 @@
+// access_log_test.hew — Tests for applications/access_log.hew
+//
+// Run: hew test tests/access_log_test.hew
+import "../applications/access_log.hew";
+
+fn entry(client: string, time: string, path: string, status: i64) -> Request {
+    let line = f"{client} - - [14/Dec/2026:{time} +0000] \"GET {path} HTTP/1.1\" {status} 1024";
+    parse(line).expect("valid entry")
+}
+
+#[test]
+fn parses_the_fields_of_an_entry() {
+    let request = parse("198.51.100.4 - ana [14/Dec/2026:09:02:11 +0200] \"POST /login HTTP/1.1\" 302 -").expect("valid entry");
+    assert(request.client == "198.51.100.4");
+    assert(request.path == "/login");
+    assert(request.status == 302 && request.size == 0);
+    assert(request.at == entry("x", "07:02:11", "/", 200).at);
+}
+
+#[test]
+fn rejects_lines_that_are_not_entries() {
+    assert(parse("").is_none());
+    assert(parse("203.0.113.9 - - [not a time] \"GET / HTTP/1.1\" 200 1").is_none());
+}
+
+#[test]
+fn a_gap_longer_than_half_an_hour_starts_a_new_visit() {
+    let log = [
+        entry("a", "09:00:00", "/", 200),
+        entry("b", "09:10:00", "/", 200),
+        entry("a", "09:30:00", "/", 200),
+        entry("a", "10:00:01", "/", 200),
+    ];
+    let found = visits(log.into_iter());
+    let counts: Vec<(string, i64)> = [];
+    var seen = counts;
+    for visit in found {
+        seen.push((visit.client, visit.requests));
+    }
+    assert(seen == [("a", 2), ("b", 1), ("a", 1)]);
+}
+
+#[test]
+fn the_busiest_pages_come_first() {
+    let log = [entry("a", "09:00:00", "/x", 200), entry("a", "09:00:01", "/y", 200), entry("a", "09:00:02", "/y", 200)];
+    assert(table(busiest(log.into_iter(), 1).into_iter()) == "  /y  2 requests  2.0 KiB\n");
+}
+
+#[test]
+fn only_server_errors_are_counted_by_the_hour() {
+    let log = [entry("a", "09:00:00", "/", 500), entry("a", "09:59:59", "/", 503), entry("a", "10:00:00", "/", 404), entry("a", "11:00:00", "/", 502)];
+    assert(table(error_hours(log.into_iter()).into_iter()) == "  Dec 14 09:00  2 errors\n  Dec 14 11:00  1 errors\n");
+}

@@ -1,0 +1,46 @@
+// procfile_test.hew — Tests for applications/procfile.hew
+//
+// Run: hew test tests/procfile_test.hew
+import std.process;
+
+import std.stream;
+
+import "../applications/procfile.hew";
+
+#[test]
+fn parses_entries_and_skips_comments_and_blank_lines() {
+    let entries = parse("# development\n\nweb: python3 -m http.server 8000\nworker:./worker --all\n").expect("valid Procfile");
+    assert(entries.len() == 2);
+    assert(entries[0].name == "web" && entries[0].command == "python3 -m http.server 8000");
+    assert(entries[1].name == "worker" && entries[1].command == "./worker --all");
+}
+
+#[test]
+fn names_the_line_that_does_not_parse() {
+    let failure = match parse("web: true\nnonsense\n") {
+        .Ok(_) => "",
+        .Err(cause) => cause,
+    };
+    assert(failure == "line 2: expected `name: command`");
+}
+
+#[real_time]
+#[test]
+fn the_first_process_to_end_stops_the_others() {
+    let (_running, interrupt): (stream.Sink<()>, stream.Stream<()>) = stream.pipe(1).expect("create pipe");
+    let started = instant.now();
+    let entries = [Entry { name: "long", command: "exec sleep 60" }, Entry { name: "short", command: "exit 3" }];
+    let end = run_all(entries, interrupt).expect("a process ended");
+    assert(end.name == "short");
+    assert(end.outcome.expect("ran") == process.ExitStatus.Exited(3));
+    assert(started.elapsed() < 30s);
+}
+
+#[real_time]
+#[test]
+fn an_interrupt_stops_everything() {
+    let (request, interrupt): (stream.Sink<()>, stream.Stream<()>) = stream.pipe(1).expect("create pipe");
+    request.send(()).expect("room for one");
+    let end = run_all([Entry { name: "long", command: "exec sleep 60" }], interrupt);
+    assert(end.is_none());
+}
