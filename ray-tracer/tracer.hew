@@ -277,7 +277,7 @@ impl Hittable for Sphere {
     }
 }
 
-type Scene {
+pub type Scene {
     spheres: Vec<Sphere>;
 }
 
@@ -295,7 +295,7 @@ impl Hittable for Scene {
     }
 }
 
-fn build_scene() -> Scene {
+pub fn build_scene() -> Scene {
     Scene { spheres: [
         // Ground: a very large diffuse sphere.
         Sphere { centre: Vec3.new(0.0, -100.5, -1.0), radius: 100.0, material: .Diffuse { albedo: Vec3.new(0.5, 0.5, 0.5) } },
@@ -383,28 +383,32 @@ impl Frame {
     }
 }
 
+// Returns the row's pixels as PPM lines. Row 0 is the top of the image. Every
+// row seeds its own generator, so its pixels do not depend on where or in what
+// order the rows are rendered.
+pub fn render_row(scene: Scene, frame: Frame, row: i64) -> string {
+    var sampler = Sampler.new(row);
+    let y = (frame.height - 1 - row) as f64;
+    var lines = "";
+    for x in 0..frame.width {
+        var sum = Vec3.zero();
+        for _ in 0..frame.samples {
+            let s = (x as f64 + sampler.unit()) / (frame.width - 1) as f64;
+            let t = (y + sampler.unit()) / (frame.height - 1) as f64;
+            sum = sum.add(sampler.ray_colour(frame.camera.ray(s, t), scene, MAX_DEPTH));
+        }
+        lines += f"{Rgb.from_samples(sum, frame.samples)}\n";
+    }
+    lines
+}
+
 // One worker renders whole rows. Each worker builds its own scene, so workers
-// share nothing and need no locks, and a restarted worker starts clean. Every
-// row seeds its own generator, so a row's pixels do not depend on which worker
-// renders it or in what order.
+// share nothing and need no locks, and a restarted worker starts clean.
 pub actor RowRenderer {
     let scene: Scene = build_scene();
 
-    // Returns the row's pixels as PPM lines. Row 0 is the top of the image.
     receive fn render(frame: Frame, row: i64) -> string {
-        var sampler = Sampler.new(row);
-        let y = (frame.height - 1 - row) as f64;
-        var lines = "";
-        for x in 0..frame.width {
-            var sum = Vec3.zero();
-            for _ in 0..frame.samples {
-                let s = (x as f64 + sampler.unit()) / (frame.width - 1) as f64;
-                let t = (y + sampler.unit()) / (frame.height - 1) as f64;
-                sum = sum.add(sampler.ray_colour(frame.camera.ray(s, t), scene, MAX_DEPTH));
-            }
-            lines += f"{Rgb.from_samples(sum, frame.samples)}\n";
-        }
-        lines
+        render_row(scene, frame, row)
     }
 }
 
