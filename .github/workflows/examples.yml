@@ -1,8 +1,11 @@
 name: Hew examples
 
 on:
+  # A draft can wait for an unreleased Hew, so checks start when it is ready.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -12,6 +15,7 @@ env:
 
 jobs:
   check:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
