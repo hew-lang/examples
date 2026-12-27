@@ -1,0 +1,62 @@
+// tcp_proxy_test.hew — Tests for networking/tcp-proxy.hew over local sockets
+//
+// Run: hew test tests/tcp_proxy_test.hew
+import std.encoding.utf8;
+
+import std.net;
+
+import "../networking/tcp-proxy.hew";
+
+// Reads everything the client sends, and only then answers.
+fn answer_after_eof(listener: net.Listener) {
+    let connection = listener.accept().expect("proxy connects");
+    var received = "";
+    while let .Some(chunk) = connection.recv().expect("read request") {
+        received += utf8.decode_lossy(chunk);
+    }
+    connection.send(f"got {received}".to_bytes()).expect("send reply");
+}
+
+fn proxy_one(listener: net.Listener, upstreams: Vec<string>) {
+    let client = listener.accept().expect("client connects");
+    let (_, server) = connect_any(upstreams, 0).expect("an upstream is up");
+    relay(client, server);
+}
+
+#[real_time]
+#[test]
+fn a_client_that_finished_sending_still_gets_the_reply() {
+    let upstream = net.listen("127.0.0.1:0").expect("listen");
+    let front = net.listen("127.0.0.1:0").expect("listen");
+    let address = f"127.0.0.1:{upstream.local_port()}";
+    let port = front.local_port();
+    scope {
+        fork answer_after_eof(upstream);
+        fork proxy_one(front, [address]);
+        let client = net.connect(f"127.0.0.1:{port}").expect("connect");
+        client.send("hello".to_bytes()).expect("send");
+        client.finish();
+        var reply = "";
+        while let .Some(chunk) = client.recv().expect("read reply") {
+            reply += utf8.decode_lossy(chunk);
+        }
+        assert(reply == "got hello");
+    };
+}
+
+#[real_time]
+#[test]
+fn an_unreachable_upstream_is_skipped() {
+    let closed = net.listen("127.0.0.1:0").expect("listen");
+    let dead = f"127.0.0.1:{closed.local_port()}";
+    closed.close();
+    let open = net.listen("127.0.0.1:0").expect("listen");
+    let live = f"127.0.0.1:{open.local_port()}";
+    let (address, _) = connect_any([dead, live], 0).expect("one upstream is up");
+    assert(address == live);
+    let failure = match connect_any([dead], 0) {
+        .Ok(_) => "",
+        .Err(cause) => cause,
+    };
+    assert(failure.starts_with(dead));
+}
