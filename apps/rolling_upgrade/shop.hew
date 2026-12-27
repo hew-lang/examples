@@ -1,0 +1,56 @@
+// A shop built against version 1 of the contract. It places an order every
+// 200 ms and moves to whichever server publishes "orders" when the one it was
+// using goes away. See README.md.
+import std.net.cluster;
+
+import std.os;
+
+import orders_v1.{Answer, Order, Orders};
+
+// Waits for a server and returns a handle to its order desk.
+fn find_orders() -> Orders {
+    loop {
+        if cluster.wait_registered("orders").is_ok() {
+            if let .Ok(orders) = Node.lookup<Orders>("orders") {
+                return orders;
+            }
+        }
+        // The name was withdrawn between the two calls, or the route is down.
+        sleep(50ms);
+    }
+}
+
+fn describe(answer: Answer) -> string {
+    match answer {
+        .Accepted(receipt) => f"accepted {receipt}",
+        .OutOfStock => "out of stock",
+        _ => "an answer from a newer server; ask support",
+    }
+}
+
+fn main() fails dyn Error {
+    let count = (os.args().get(1) ?? "50").to_int()?;
+    Node.start(NodeConfig { listen: [], key: "shop.key", cluster: "shop.enrollment", seeds: ["tcp://127.0.0.1:9101", "tcp://127.0.0.1:9102"] })?;
+    var orders = find_orders();
+    for number in 1..=count {
+        let order = Order { id: f"order-{number}", sku: if number % 5 == 0 {
+            "lamp"
+        } else {
+            "kettle"
+        }, quantity: 1, coupon: .None };
+        loop {
+            match orders.place(order) {
+                .Ok(answer) => {
+                    println(f"#{number}: {describe(answer)}");
+                    break;
+                }
+                .Err(cause) => {
+                    println(f"#{number}: {cause}; looking for another server");
+                    orders = find_orders();
+                }
+            }
+        }
+        sleep(200ms);
+    }
+    Node.shutdown();
+}

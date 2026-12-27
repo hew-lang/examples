@@ -1,0 +1,23 @@
+// Version 1 of the order service. See README.md.
+import std.os;
+
+import orders_v1.{Answer, Order, Orders};
+
+actor OrderDesk: Orders {
+    receive fn place(order: Order) -> Answer {
+        if order.sku == "lamp" { .OutOfStock } else { .Accepted(f"{order.id} x{order.quantity}") }
+    }
+}
+
+fn main() fails dyn Error {
+    let stop = os.shutdown_signal();
+    let listen = os.args().get(1) ?? "tcp://127.0.0.1:9101";
+    Node.start(NodeConfig { listen: [listen], key: "v1.key", cluster: "v1.enrollment", seeds: [] })?;
+    let publication = Node.publish("orders", spawn OrderDesk, visibility: .Cluster)?;
+    println(f"orders v1 on {listen}");
+    let _ = stop.recv();
+    // Withdraw the name first, so shops look for another server.
+    publication.close();
+    Node.shutdown();
+    println("orders v1 stopped");
+}

@@ -35,6 +35,8 @@ minus one and run it again to issue a second warning.
 | [producer_consumer.hew](actors/producer_consumer.hew) | A consumer pulling a `receive gen fn` stream from a producer actor | — |
 | [periodic.hew](actors/periodic.hew) | Timer-driven actors with `#[every]` and lifecycle hooks | — |
 | [debounce.hew](actors/debounce.hew) | Collapse a burst of events into one, with a cancellable timer | [debounce_test](tests/debounce_test.hew) |
+| [refreshing-cache.hew](actors/refreshing-cache.hew) | A cache that renews entries in use before they expire, without keeping the program open | [refreshing_cache_test](tests/refreshing_cache_test.hew) |
+| [telemetry.hew](actors/telemetry.hew) | A control loop whose slow uplink drops old samples instead of delaying it | [telemetry_test](tests/telemetry_test.hew) |
 
 ## Supervision and Fault Tolerance
 
@@ -44,6 +46,7 @@ minus one and run it again to issue a second warning.
 | [nested-supervisors.hew](supervision/nested-supervisors.hew) | A supervision tree and escalation to the parent | — |
 | [service-stack.hew](supervision/service-stack.hew) | `rest_for_one`: restart a service and what depends on it | [service_stack_test](tests/service_stack_test.hew) |
 | [worker-pool.hew](supervision/worker-pool.hew) | Supervised `children` with one handle per worker | [worker_pool_test](tests/worker_pool_test.hew) |
+| [lease.hew](supervision/lease.hew) | `link`: stop an exporter when the actor holding its lock crashes | [lease_test](tests/lease_test.hew) |
 
 ## Language Features
 
@@ -121,6 +124,8 @@ minus one and run it again to issue a second warning.
 |---------|-------------|------|
 | [http-server.hew](networking/http-server.hew) | A small routing HTTP server with `std.net.http` | [http_server_test](tests/http_server_test.hew) |
 | [http-client.hew](networking/http-client.hew) | Outbound HTTP requests against the local http-server | — |
+| [gateway.hew](networking/gateway.hew) | An HTTP gateway with a 500 ms budget per page: hedged requests and an optional part it can leave out | [gateway_test](tests/gateway_test.hew) |
+| [tcp-proxy.hew](networking/tcp-proxy.hew) | A TCP load balancer that skips servers it cannot reach | [tcp_proxy_test](tests/tcp_proxy_test.hew) |
 
 ## Applications
 
@@ -139,6 +144,8 @@ Build it with `make job-service`; run its native checks with `make test-job-serv
 | [lz77.hew](applications/lz77.hew) | LZ77 sliding-window compression | [lz77_test](tests/lz77_test.hew) |
 | [ascii_art.hew](applications/ascii_art.hew) | Render a PPM image as ASCII art | [ascii_art_test](tests/ascii_art_test.hew) |
 | [grep.hew](applications/grep.hew) | Search files for a fixed string, like `grep -F -n`, with `-i`, `-v` and `-c` | [grep_test](tests/grep_test.hew) |
+| [access_log.hew](applications/access_log.hew) | Visits, busiest pages and server errors in a web server's log | [access_log_test](tests/access_log_test.hew) |
+| [procfile.hew](applications/procfile.hew) | Run the processes in a Procfile together, as `foreman` does | [procfile_test](tests/procfile_test.hew) |
 | [word_freq.hew](applications/word_freq.hew) | The most frequent words in a text | [word_freq_test](tests/word_freq_test.hew) |
 | [wordsearch.hew](applications/wordsearch.hew) | A word search puzzle generator | [wordsearch_test](tests/wordsearch_test.hew) |
 | [file-io.hew](applications/file-io.hew) | Read a text file and save its summary in a new directory | — |
@@ -158,8 +165,11 @@ Larger programs, each in its own directory.
 | [md-renderer.hew](md-renderer/md-renderer.hew) | Markdown to HTML, driven by a state machine | [md_renderer_test](tests/md_renderer_test.hew) |
 | [tracer.hew](ray-tracer/tracer.hew) | A path tracer that renders rows in parallel with a supervised actor pool | [tracer_test](tests/tracer_test.hew) |
 | [ray-server.hew](ray-tracer/ray-server.hew) | A TCP render server for the path tracer, backed by the same actor pool | [ray_server_test](tests/ray_server_test.hew) |
+| [farm.hew](ray-tracer/farm.hew) | Render the path tracer's image on every machine that joins, even halfway through | — |
 | [autograd.hew](microgpt/autograd.hew) | Scalar reverse-mode automatic differentiation on a tape | [microgpt_test](tests/microgpt_test.hew) |
 | [microgpt.hew](microgpt/microgpt.hew) | A complete GPT, trained and sampled in pure Hew ([details](microgpt/README.md)) | [microgpt_test](tests/microgpt_test.hew) |
+| [shipping.hew](embedding/shipping.hew) | Shipping rules in Hew, called from a [C program](embedding/checkout.c) (`make checkout`) | [shipping_test](tests/shipping_test.hew), `make test-checkout` |
+| [rolling_upgrade](apps/rolling_upgrade/) | Replace a running order service with its next version while old clients keep ordering | `make test-rolling-upgrade` |
 
 ## Running Examples
 

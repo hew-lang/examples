@@ -7,12 +7,15 @@
 #   make test                    - run the tests in tests/
 #   make actors                  - build one category
 #   make build/actors/counter    - build one example
+#   make checkout                - build the C program that calls Hew
 
 HEW ?= hew
 HEW_BIN ?= $(HEW)
 HEW_RUN = env -u HEW_ECOSYSTEM_DIR "$(HEW_BIN)"
 CHECK_SOURCES ?=
 TEST_PATH ?= tests/
+# A release keeps the runtime archive beside the compiler's directory.
+HEW_LIB ?= $(dir $(realpath $(shell command -v "$(HEW_BIN)")))../lib/libhew.a
 
 .DEFAULT_GOAL := all
 
@@ -23,10 +26,14 @@ CATEGORIES := actors algorithms applications data-structures getting-started \
               ray-tracer supervision
 SOURCES := $(shell git ls-files '*.hew' | sort)
 TEST_SOURCES := $(filter tests/%,$(SOURCES))
-RUNNABLE_SOURCES := $(filter-out $(TEST_SOURCES),$(SOURCES))
+# These have no `main`: other examples import them, or a C program links them.
+LIBRARY_SOURCES := embedding/shipping.hew \
+                   apps/rolling_upgrade/orders_v1.hew \
+                   apps/rolling_upgrade/orders_v2.hew
+RUNNABLE_SOURCES := $(filter-out $(TEST_SOURCES) $(LIBRARY_SOURCES),$(SOURCES))
 BINARIES := $(patsubst %.hew,build/%,$(RUNNABLE_SOURCES))
 
-.PHONY: all help clean run test test-bootstrap check lint packages job-service test-job-service $(CATEGORIES)
+.PHONY: all help clean run test test-bootstrap check lint packages job-service test-job-service checkout test-checkout test-rolling-upgrade $(CATEGORIES)
 
 define HELP_TEXT
 Hew examples
@@ -45,6 +52,10 @@ TARGETS
                       "make test TEST_PATH=tests/NAME_test.hew".
   job-service         Build the durable local HTTP job service.
   test-job-service    Exercise HTTP, SQLite, restart and process cleanup.
+  checkout            Build the C program that calls embedding/shipping.hew.
+  test-checkout       Build it, run it and compare the prices it prints.
+  test-rolling-upgrade
+                      Replace a running order service with its next version.
   check               Compile-check every .hew file without linking.
                       Use CHECK_SOURCES=applications to select a directory.
   lint                Check formatting with "hew fmt" and run shellcheck.
@@ -57,6 +68,8 @@ VARIABLES
   HEW=hew             Hew compiler to use, matching the release named in
                       README.md. Found on PATH by default.
   HEW_BIN=$$(HEW)      Same, as an explicit path: HEW_BIN=/opt/hew/bin/hew
+  HEW_LIB             Hew runtime archive that "make checkout" links into the
+                      C program. Default: lib/libhew.a of the same release.
   HEW_ECOSYSTEM_DIR   Use a local checkout of the hew-lang/ecosystem
                       repository as the source for .hew/ecosystem. The checkout
                       is never modified; working-tree source is copied.
@@ -104,6 +117,21 @@ build/apps/job_service/main: apps/job_service/main.hew machines/job_pipeline.hew
 test-job-service: job-service
 	@python3 apps/job_service/test_service.py build/apps/job_service/main
 
+checkout: build/embedding/checkout
+
+build/embedding/checkout: embedding/checkout.c embedding/shipping.hew
+	@mkdir -p $(dir $@)
+	@$(HEW_RUN) build embedding/shipping.hew --emit-obj -o build/embedding/shipping.o
+	@$(CC) -Wall -Wextra -Werror embedding/checkout.c build/embedding/shipping.o "$(HEW_LIB)" \
+		-lpthread -lm $(if $(filter Linux,$(shell uname -s)),-ldl) -o $@
+
+test-checkout: checkout
+	@./build/embedding/checkout | diff embedding/checkout.expected -
+	@echo "The C program printed the expected prices."
+
+test-rolling-upgrade: $(addprefix build/apps/rolling_upgrade/,server_v1 server_v2 shop)
+	@HEW_BIN="$(HEW_BIN)" apps/rolling_upgrade/test_upgrade.sh build/apps/rolling_upgrade
+
 build/%: %.hew
 	@mkdir -p $(dir $@)
 	@printf "  %-45s" "$<"
@@ -125,7 +153,7 @@ check: packages
 
 lint:
 	@$(HEW_RUN) fmt --check $(SOURCES)
-	@shellcheck scripts/*.sh
+	@shellcheck scripts/*.sh apps/rolling_upgrade/*.sh
 
 test: test-bootstrap
 	@$(HEW_RUN) test $(TEST_PATH)

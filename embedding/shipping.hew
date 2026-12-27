@@ -1,0 +1,73 @@
+// shipping.hew — Shipping rules in Hew, called from a C program
+//
+// An order system written in C needs shipping prices. The rules change often
+// and have many cases, so they live in this file, and the C program calls them
+// like any other C function. checkout.c is that program.
+//
+// Prices are whole cents. Hew's arithmetic checks for overflow, so an absurd
+// parcel stops the program instead of producing a wrong price.
+//
+// Hew features:
+//   - `#[export]`: a function with a C name and a C calling convention
+//   - `#[repr(C)]`: a record with the layout of the matching C struct
+//   - one file that serves both as a C library and as a Hew module for tests
+//
+// Run: make checkout && ./build/embedding/checkout
+//
+// Tests: hew test tests/shipping_test.hew
+
+import std.math;
+
+#[repr(C)]
+pub type Parcel {
+    grams: i64;
+    length_mm: i32;
+    width_mm: i32;
+    height_mm: i32;
+    zone: i32;
+    express: bool;
+}
+
+// `status` is 0 for a price. C has no `Result`, so an error is a number that
+// checkout.c names in an enum.
+#[repr(C)]
+pub type Price {
+    status: i32;
+    days: i32;
+    cents: i64;
+}
+
+const TOO_LARGE: i32 = 1;
+
+const UNKNOWN_ZONE: i32 = 2;
+
+fn refused(status: i32) -> Price {
+    Price { status, days: 0, cents: 0 }
+}
+
+// A light but bulky parcel is charged for the space it takes: 5,000 cubic
+// centimetres count as a kilogram.
+fn billable_grams(parcel: Parcel) -> i64 {
+    let cubic_mm = parcel.length_mm as i64 * parcel.width_mm as i64 * parcel.height_mm as i64;
+    math.max(parcel.grams, cubic_mm / 5000)
+}
+
+#[export("shipping_price")]
+pub fn price(parcel: Parcel) -> Price {
+    if parcel.grams > 30_000 || math.max(parcel.length_mm, math.max(parcel.width_mm, parcel.height_mm)) > 1_500 {
+        return refused(TOO_LARGE);
+    }
+    let (base, per_kilo, days) = match parcel.zone {
+        1 => (690, 120, 2),
+        2 => (890, 210, 4),
+        3 => (1490, 480, 9),
+        _ => return refused(UNKNOWN_ZONE),
+    };
+    let kilos = (billable_grams(parcel) + 999) / 1000;
+    let standard = base + per_kilo * kilos;
+    if parcel.express {
+        Price { status: 0, days: (days + 1) / 2, cents: standard * 8 / 5 }
+    } else {
+        Price { status: 0, days, cents: standard }
+    }
+}

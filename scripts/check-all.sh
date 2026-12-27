@@ -31,7 +31,8 @@ trap 'rm -rf "$work_dir"' EXIT
 while IFS= read -r -d '' source; do
     n_sources=$((n_sources + 1))
     rel="${source#"$REPO_ROOT/"}"
-    if [[ "$rel" == tests/* ]]; then
+    # Tests have no entry point, and neither do files that only others import.
+    if [[ "$rel" == tests/* ]] || ! grep -Eq '^(fn main\(|#\[export\()' "$source"; then
         "$HEW_BIN" check "$source" || failures+=("$rel: check failed")
         continue
     fi
