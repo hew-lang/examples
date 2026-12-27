@@ -1,0 +1,98 @@
+// telemetry.hew — Telemetry that never slows down the loop it measures
+//
+// A temperature controller adjusts a heater 100 times a second and reports
+// each step. The uplink is slow and sometimes stalls. The controller must not
+// wait for it, and after a stall the operator wants the latest readings, not a
+// backlog of old ones. That is what `overflow: drop_old` means: a full mailbox
+// discards its oldest message to admit the new one, and the sender goes on.
+//
+// Dropping is only safe when it is visible. Each sample has a sequence number,
+// so the uplink reports exactly how many samples each gap swallowed.
+//
+// The controller sleeps until the next whole tick instead of for a fixed time.
+// The work in a step then does not add up to drift.
+//
+// Hew features: `mailbox { overflow: drop_old; }`, one-way submissions through
+// `mailbox(actor)`, `sleep_until`.
+//
+// Run: hew run actors/telemetry.hew
+//
+// Output: the readings that got through, each gap, and the final temperature.
+// Every step ran, whatever the uplink did.
+//
+// Tests: hew test tests/telemetry_test.hew
+import std.fmt;
+
+import std.math;
+
+const TICK: duration = 10ms;
+
+pub type Sample {
+    seq: i64;
+    celsius: f64;
+    power: f64;
+}
+
+// What the uplink has seen of the sequence so far.
+pub type Coverage {
+    received: i64;
+    lost: i64;
+    last: i64;
+}
+
+pub actor Uplink {
+    mailbox { capacity: 8; overflow: drop_old; }
+
+    // The time one transmission takes, and the sample whose transmission
+    // stalls for `stall` instead.
+    let latency: duration;
+    let stall_at: i64;
+    let stall: duration;
+    var coverage: Coverage = Coverage { received: 0, lost: 0, last: 0 };
+
+    receive fn send(sample: Sample) {
+        let missing = sample.seq - coverage.last - 1;
+        if missing > 0 {
+            println(f"  ... {missing} samples dropped");
+        }
+        coverage = Coverage { received: coverage.received + 1, lost: coverage.lost + missing, last: sample.seq };
+        println(f"  #{sample.seq}: {fmt.fixed(sample.celsius, 1)} C, heater {fmt.fixed(sample.power * 100.0, 0)}%");
+        sleep(if sample.seq == stall_at { stall } else { latency });
+    }
+
+    receive fn coverage() -> Coverage {
+        coverage
+    }
+}
+
+// One step of a proportional controller heating a tank that leaks heat.
+pub fn step(celsius: f64, target: f64) -> (f64, f64) {
+    let power = math.min(math.max((target - celsius) * 0.2, 0.0), 1.0);
+    let next = celsius + power * 1.5 - (celsius - 20.0) * 0.005;
+    (next, power)
+}
+
+// Runs `steps` control steps, one per tick, and returns the last temperature.
+pub fn control(uplink: Uplink, target: f64, steps: i64) -> f64 {
+    var celsius = 20.0;
+    var next = instant.now();
+    for seq in 1..=steps {
+        let (after, power) = step(celsius, target);
+        celsius = after;
+        // Drops an older sample when the uplink is behind; never waits.
+        let _ = mailbox(uplink).send(Sample { seq, celsius, power });
+        next = next + TICK;
+        sleep_until(next);
+    }
+    celsius
+}
+
+fn main() {
+    let uplink = spawn Uplink { latency: 5ms, stall_at: 20, stall: 300ms };
+    let started = instant.now();
+    let celsius = control(uplink, 60.0, 60);
+    let elapsed = started.elapsed();
+    let coverage = uplink.coverage().expect("uplink is running");
+    println(f"60 steps in {fmt.fixed(elapsed.millis() as f64 / 1000.0, 1)} s: {fmt.fixed(celsius, 1)} C");
+    println(f"uplink: {coverage.received} received, {coverage.lost} dropped, last #{coverage.last}");
+}

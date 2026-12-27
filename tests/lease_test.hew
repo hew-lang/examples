@@ -1,0 +1,50 @@
+// lease_test.hew — Tests for supervision/lease.hew
+//
+// Run: hew test tests/lease_test.hew
+import std.link_monitor.{DownReason};
+
+import "../supervision/lease.hew";
+
+#[test]
+fn one_exporter_at_a_time_holds_the_lease() {
+    let leases = spawn LeaseTable;
+    assert(leases.acquire("f", "a").expect("table is running"));
+    assert(!leases.acquire("f", "b").expect("table is running"));
+    leases.release("f").expect("table is running");
+    assert(leases.acquire("f", "b").expect("table is running"));
+}
+
+#[test]
+fn a_finished_exporter_gives_its_lease_back() {
+    let leases = spawn LeaseTable;
+    let exporter = spawn Exporter { name: "a", file: "f", parts: 2, leases };
+    assert(exporter.start().expect("exporter is running"));
+    assert(stopped(exporter) == DownReason.Stopped);
+    assert(leases.acquire("f", "b").expect("table is running"));
+}
+
+#[test]
+fn an_exporter_does_not_outlive_the_lease_table() {
+    let exports = spawn Exports;
+    let leases = exports.leases;
+    let exporter = spawn exports.exporter { name: "a", file: "f", parts: 1000, leases }.expect("start exporter");
+    assert(exporter.start().expect("exporter is running"));
+    let _ = leases.corrupt();
+    let crashed = match stopped(exporter) {
+        .Crashed(_) => true,
+        _ => false,
+    };
+    assert(crashed);
+}
+
+#[test]
+fn an_exporter_refused_a_lease_survives_the_table() {
+    let exports = spawn Exports;
+    let leases = exports.leases;
+    let _ = leases.acquire("f", "someone else");
+    let exporter = spawn exports.exporter { name: "a", file: "f", parts: 1, leases }.expect("start exporter");
+    assert(!exporter.start().expect("exporter is running"));
+    let _ = leases.corrupt();
+    restarted(leases);
+    assert(exporter.start().expect("exporter still runs"));
+}
