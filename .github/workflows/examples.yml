@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  HEW_RELEASE: v0.15.0
+  HEW_RELEASE: v0.15.0-rc2
 
 jobs:
   check:
