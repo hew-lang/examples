@@ -33,7 +33,7 @@ LIBRARY_SOURCES := embedding/shipping.hew \
 RUNNABLE_SOURCES := $(filter-out $(TEST_SOURCES) $(LIBRARY_SOURCES),$(SOURCES))
 BINARIES := $(patsubst %.hew,build/%,$(RUNNABLE_SOURCES))
 
-.PHONY: all help clean run test test-bootstrap check lint packages job-service test-job-service checkout test-checkout test-rolling-upgrade $(CATEGORIES)
+.PHONY: all help clean run test test-bootstrap check lint packages job-service test-job-service checkout test-checkout test-rolling-upgrade FORCE $(CATEGORIES)
 
 define HELP_TEXT
 Hew examples
@@ -119,7 +119,7 @@ test-job-service: job-service
 
 checkout: build/embedding/checkout
 
-build/embedding/checkout: embedding/checkout.c embedding/shipping.hew
+build/embedding/checkout: embedding/checkout.c embedding/shipping.hew build/.compiler
 	@mkdir -p $(dir $@)
 	@$(HEW_RUN) build embedding/shipping.hew --emit-obj -o build/embedding/shipping.o
 	@$(CC) -Wall -Wextra -Werror embedding/checkout.c build/embedding/shipping.o "$(HEW_LIB)" \
@@ -131,6 +131,14 @@ test-checkout: checkout
 
 test-rolling-upgrade: $(addprefix build/apps/rolling_upgrade/,server_v1 server_v2 shop)
 	@HEW_BIN="$(HEW_BIN)" apps/rolling_upgrade/test_upgrade.sh build/apps/rolling_upgrade
+
+# Rebuild programs after a compiler change: each links that release's runtime.
+$(BINARIES): build/.compiler
+
+build/.compiler: FORCE
+	@mkdir -p build
+	@$(HEW_RUN) --version > $@.new
+	@if cmp -s $@.new $@; then true; else cp $@.new $@; fi
 
 build/%: %.hew
 	@mkdir -p $(dir $@)
