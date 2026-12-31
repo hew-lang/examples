@@ -130,7 +130,8 @@ pub actor Presence {
             return;
         };
         unwatch(peer);
-        departures.send(Departure { peer, reason: note.reason }).expect("main is listening");
+        // Ctrl-C ends `main`, and nobody reads the departures that follow.
+        let _ = departures.send(Departure { peer, reason: note.reason });
     }
 }
 
