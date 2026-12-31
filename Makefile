@@ -26,7 +26,7 @@ TEST_SOURCES := $(filter tests/%,$(SOURCES))
 RUNNABLE_SOURCES := $(filter-out $(TEST_SOURCES),$(SOURCES))
 BINARIES := $(patsubst %.hew,build/%,$(RUNNABLE_SOURCES))
 
-.PHONY: all help clean run test test-bootstrap check lint packages job-service test-job-service $(CATEGORIES)
+.PHONY: all help clean run test test-bootstrap check lint packages job-service test-job-service FORCE $(CATEGORIES)
 
 define HELP_TEXT
 Hew examples
@@ -103,6 +103,14 @@ build/apps/job_service/main: apps/job_service/main.hew machines/job_pipeline.hew
 
 test-job-service: job-service
 	@python3 apps/job_service/test_service.py build/apps/job_service/main
+
+# Rebuild programs after a compiler change: each links that release's runtime.
+$(BINARIES): build/.compiler
+
+build/.compiler: FORCE
+	@mkdir -p build
+	@$(HEW_RUN) --version > $@.new
+	@if cmp -s $@.new $@; then true; else cp $@.new $@; fi
 
 build/%: %.hew
 	@mkdir -p $(dir $@)
