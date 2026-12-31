@@ -1,0 +1,38 @@
+// telemetry_test.hew — Tests for actors/telemetry.hew
+//
+// Run: hew test tests/telemetry_test.hew
+import "../actors/telemetry.hew";
+
+#[test]
+fn a_stalled_uplink_does_not_delay_the_controller() {
+    let uplink = spawn Uplink { latency: 1ms, stall_at: 5, stall: 10s };
+    let started = instant.now();
+    let _ = control(uplink, 60.0, 50);
+    assert(started.elapsed() < 1s);
+}
+
+#[test]
+fn every_sample_is_either_received_or_counted_as_lost() {
+    let uplink = spawn Uplink { latency: 1ms, stall_at: 5, stall: 200ms };
+    let _ = control(uplink, 60.0, 50);
+    let coverage = uplink.coverage().expect("uplink is running");
+    assert(coverage.lost > 0);
+    assert(coverage.received + coverage.lost == 50);
+    // The newest sample is never the one that is dropped.
+    assert(coverage.last == 50);
+}
+
+#[test]
+fn an_uplink_that_keeps_up_loses_nothing() {
+    let uplink = spawn Uplink { latency: 1ms, stall_at: 0, stall: 0ms };
+    let _ = control(uplink, 60.0, 50);
+    let coverage = uplink.coverage().expect("uplink is running");
+    assert(coverage.received == 50 && coverage.lost == 0);
+}
+
+#[test]
+fn the_controller_settles_near_its_target() {
+    let uplink = spawn Uplink { latency: 1ms, stall_at: 0, stall: 0ms };
+    let celsius = control(uplink, 60.0, 100);
+    assert(celsius > 58.0 && celsius < 60.0);
+}

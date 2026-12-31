@@ -1,0 +1,123 @@
+// lease.hew — Stop work at once when the lock behind it is lost
+//
+// Exporters write to one file, so an exporter must hold a lease while it
+// writes. The leases live in the memory of a `LeaseTable` actor. If that actor
+// crashes, its supervisor starts a new, empty one, and the new table will give
+// the same lease to the next exporter that asks. An exporter that goes on
+// writing would then share the file with another.
+//
+// So an exporter links itself to the table before it asks for a lease. A link
+// means "I cannot outlive a crash of that actor": when the table crashes, the
+// runtime crashes the exporter too. Neither actor has code for this case.
+//
+// The end arrives like a message, between two handlers. It does not interrupt
+// a handler that is running, so the exporter writes each part in a handler of
+// its own. At most the part in progress is written after the crash.
+//
+// `monitor` (see actors/presence.hew) is the gentler tool: it tells an actor
+// about another's end and leaves the decision to it.
+//
+// Hew features: `link`, `unlink`, an actor that sends itself its next step,
+// `stopped` with a `DownReason`, a supervised role that survives a restart.
+//
+// Run: hew run supervision/lease.hew
+//
+// Output: the first export stops part way when the table crashes, then the
+// second runs to its end with a new lease. No two exports write at once. The
+// runtime also reports both crashes on stderr.
+//
+// Tests: hew test tests/lease_test.hew
+
+pub actor LeaseTable {
+    var holders: HashMap<string, string> = HashMap.new();
+
+    // Whether `holder` now has the lease on `name`.
+    receive fn acquire(name: string, holder: string) -> bool {
+        if holders.contains_key(name) {
+            return false;
+        }
+        holders.insert(name, holder);
+        true
+    }
+
+    receive fn release(name: string) {
+        holders.remove(name);
+    }
+
+    receive fn corrupt() {
+        panic("lease table corrupted");
+    }
+}
+
+pub actor Exporter {
+    let name: string;
+    let file: string;
+    let parts: i64;
+    let leases: LeaseTable;
+    var written: i64 = 0;
+
+    // Starts writing if the lease is free, and returns whether it was.
+    receive fn start() -> bool {
+        // Link first: a crash between the two calls must not go unnoticed.
+        link(leases).expect("an exporter is an actor");
+        let granted = leases.acquire(file, name) handle _ { false };
+        if granted {
+            let _ = mailbox(self).write_part();
+        } else {
+            // Without a lease the table's end is no concern of ours.
+            unlink(leases);
+        }
+        granted
+    }
+
+    receive fn write_part() {
+        written += 1;
+        println(f"  {name} writes part {written} of {file}");
+        sleep(20ms);
+        if written < parts {
+            let _ = mailbox(self).write_part();
+        } else {
+            let _ = leases.release(file);
+            stop(self);
+        }
+    }
+}
+
+pub supervisor Exports {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+
+    child leases: LeaseTable;
+    children exporter: Exporter restart: temporary;
+}
+
+fn start(exporter: Exporter, name: string) {
+    if !exporter.start().expect("exporter is running") {
+        println(f"{name}: the file is in use");
+    }
+}
+
+fn report(exporter: Exporter, name: string) {
+    match stopped(exporter) {
+        .Stopped => println(f"{name}: finished"),
+        _ => println(f"{name}: stopped, its lease is void"),
+    }
+}
+
+fn main() {
+    let exports = spawn Exports;
+    let leases = exports.leases;
+    let first = spawn exports.exporter { name: "first", file: "report.csv", parts: 10, leases }.expect("start exporter");
+    let second = spawn exports.exporter { name: "second", file: "report.csv", parts: 3, leases }.expect("start exporter");
+    start(first, "first");
+    start(second, "second");
+    sleep(50ms);
+    println("the lease table crashes");
+    let _ = leases.corrupt();
+    restarted(leases);
+    report(first, "first");
+    start(second, "second");
+    report(second, "second");
+    stop(exports);
+    stopped(exports);
+}

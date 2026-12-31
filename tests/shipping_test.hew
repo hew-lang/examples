@@ -1,0 +1,36 @@
+// shipping_test.hew — Tests for embedding/shipping.hew, without the C program
+//
+// Run: hew test tests/shipping_test.hew
+import "../embedding/shipping.hew";
+
+fn parcel(grams: i64, side_mm: i32, zone: i32) -> Parcel {
+    Parcel { grams, length_mm: side_mm, width_mm: side_mm, height_mm: side_mm, zone, express: false }
+}
+
+#[test]
+fn a_started_kilogram_is_charged_in_full() {
+    assert(price(parcel(1000, 100, 1)).cents == 810);
+    assert(price(parcel(1001, 100, 1)).cents == 930);
+}
+
+#[test]
+fn a_bulky_parcel_is_charged_for_its_space() {
+    // 300 mm cubed is 27,000 cubic centimetres, or 5.4 kg.
+    assert(price(parcel(200, 300, 1)).cents == 690 + 6 * 120);
+}
+
+#[test]
+fn express_costs_more_and_halves_the_time() {
+    let standard = price(parcel(500, 100, 3));
+    let express = price(Parcel { ..parcel(500, 100, 3), express: true });
+    assert(standard.cents == 1970 && standard.days == 9);
+    assert(express.cents == 3152 && express.days == 5);
+}
+
+#[test]
+fn refusals_have_a_status_and_no_price() {
+    assert(price(parcel(30_001, 100, 1)).status == 1);
+    assert(price(parcel(10, 1_501, 1)).status == 1);
+    assert(price(parcel(10, 100, 7)).status == 2);
+    assert(price(parcel(10, 100, 7)).cents == 0);
+}

@@ -1,0 +1,122 @@
+// refreshing-cache.hew — A cache that renews its entries before they expire
+//
+// Looking up an exchange rate takes a network round trip, so the converter
+// caches rates for a minute. An ordinary cache makes one unlucky caller wait
+// each time an entry expires. Here a second actor looks for entries that are
+// close to expiring and still in use, and loads them again in the background.
+// Entries nobody has asked for since their last load are left to expire.
+//
+// The refresher must never be the reason a program stays open: a command that
+// converts one amount should print it and exit. An actor with a periodic
+// handler normally keeps the program running. `#[background]` says this one
+// does not count, so the program ends when the real work does.
+//
+// The cache does not load anything itself. A slow lookup then delays the
+// caller that needs it, and callers whose rates are cached go on.
+//
+// Hew features: `#[background]`, `#[every]`, an actor-owned map, `match` on
+// a lookup result, `Option` for the time of the last use.
+//
+// Run: hew run actors/refreshing-cache.hew
+//
+// Output: conversions, with a line for each time a rate is loaded. After the
+// first load, no conversion waits for EUR, and the program exits at once.
+//
+// Tests: hew test tests/refreshing_cache_test.hew
+
+type Entry {
+    rate: f64;
+    expires: instant;
+    used: bool;
+}
+
+pub actor RateCache {
+    let ttl: duration;
+    var entries: HashMap<string, Entry> = HashMap.new();
+
+    receive fn get(currency: string) -> Option<f64> {
+        let .Some(entry) = entries.get(currency) else {
+            return .None;
+        };
+        if instant.now() >= entry.expires {
+            entries.remove(currency);
+            return .None;
+        }
+        entries.insert(currency, Entry { ..entry, used: true });
+        .Some(entry.rate)
+    }
+
+    receive fn put(currency: string, rate: f64) {
+        entries.insert(currency, Entry { rate, expires: instant.now() + ttl, used: false });
+    }
+
+    // The entries used since they were loaded that expire within `window`.
+    receive fn expiring(window: duration) -> Vec<string> {
+        let horizon = instant.now() + window;
+        var due: Vec<string> = [];
+        for (currency, entry) in entries {
+            if entry.used && entry.expires <= horizon {
+                due.push(currency);
+            }
+        }
+        due
+    }
+}
+
+// Stands in for a request to a rates service.
+pub fn load(currency: string) -> f64 fails string {
+    sleep(30ms);
+    let rate = match currency {
+        "EUR" => 0.86,
+        "JPY" => 149.2,
+        _ => return error f"unknown currency {currency}",
+    };
+    println(f"  loaded {currency}");
+    rate
+}
+
+#[background]
+pub actor Refresher {
+    let cache: RateCache;
+
+    #[every(20ms)]
+    receive fn refresh() {
+        let due = cache.expiring(80ms) handle _ {
+            return;
+        };
+        for currency in due {
+            // A failed refresh leaves the old rate in place until it expires.
+            if let .Ok(rate) = load(currency) {
+                let _ = cache.put(currency, rate);
+            }
+        }
+    }
+}
+
+pub fn convert(cache: RateCache, dollars: f64, currency: string) -> f64 fails string {
+    let cached = cache.get(currency) handle cause {
+        return error f"{cause}";
+    };
+    let rate = match cached {
+        .Some(rate) => rate,
+        .None => {
+            let rate = load(currency)?;
+            let _ = cache.put(currency, rate);
+            rate
+        }
+    };
+    dollars * rate
+}
+
+fn main() fails string {
+    let cache = spawn RateCache { ttl: 200ms };
+    let _refresher = spawn Refresher { cache };
+    println(f"100 USD = {convert(cache, 100.0, "JPY")?} JPY");
+    for _ in 0..8 {
+        let started = instant.now();
+        let euros = convert(cache, 100.0, "EUR")?;
+        let how = if started.elapsed() < 20ms { "cached" } else { "waited" };
+        println(f"100 USD = {euros} EUR ({how})");
+        sleep(60ms);
+    }
+}

@@ -1,0 +1,37 @@
+// Version 2 of the order service: it takes gift notes, accepts back orders and
+// can cancel. Shops built against version 1 use it unchanged. See README.md.
+import std.os;
+
+import orders_v2.{Answer, Order, Orders};
+
+actor OrderDesk: Orders {
+    var open: HashSet<string> = HashSet.new();
+
+    receive fn place(order: Order) -> Answer {
+        if order.sku == "lamp" {
+            return .Backordered(14);
+        }
+        open.insert(order.id);
+        let note = match order.gift_note {
+            .Some(_) => " with a gift note",
+            .None => "",
+        };
+        .Accepted(f"{order.id} x{order.quantity}{note}")
+    }
+
+    receive fn cancel(id: string) -> bool {
+        open.remove(id)
+    }
+}
+
+fn main() fails dyn Error {
+    let stop = os.shutdown_signal();
+    let listen = os.args().get(1) ?? "tcp://127.0.0.1:9102";
+    Node.start(NodeConfig { listen: [listen], key: "v2.key", cluster: "v2.enrollment", seeds: [] })?;
+    let publication = Node.publish("orders", spawn OrderDesk, visibility: .Cluster)?;
+    println(f"orders v2 on {listen}");
+    let _ = stop.recv();
+    publication.close();
+    Node.shutdown();
+    println("orders v2 stopped");
+}

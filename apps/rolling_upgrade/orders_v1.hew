@@ -1,0 +1,24 @@
+// The contract that version 1 of the order service publishes and that shops
+// were built against. Both versions name the same wire owner, so they are two
+// versions of one service and not two services.
+
+#[wire]
+pub type Order {
+    id: string @1;
+    sku: string @2;
+    quantity: i64 @3;
+    coupon: Option<string> @4 optional;
+}
+
+// Open: a later version may add answers that this one does not know.
+#[open]
+#[wire]
+pub enum Answer {
+    Accepted(string) @0;
+    OutOfStock @1;
+}
+
+#[wire(owner = "orders.Orders")]
+pub interface Orders {
+    receive fn place(order: Order) -> Answer;
+}

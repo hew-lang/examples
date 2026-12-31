@@ -1,0 +1,101 @@
+// farm.hew — Render the path tracer's image on every machine you have
+//
+// One machine owns the render. Others join it at any time, even halfway
+// through, and take rows as long as there are rows to take. If a machine goes
+// away, the rows it held are rendered again elsewhere; the image is the same
+// either way, because each row seeds its own random numbers. With no helpers
+// the owner renders everything itself.
+//
+// Machines trust each other through a cluster authority: one key signs an
+// enrolment for each machine, and only enrolled machines can join.
+//
+//   hew node authority --key authority.key
+//   hew node admit --authority authority.key --key owner.key --output owner.enrollment
+//   hew node admit --authority authority.key --key helper.key --output helper.enrollment
+//
+// Hew features:
+//   - `work.map`: a parallel map whose jobs also run on nodes that join it
+//   - `work.serve`: lend this machine's cores to a map with the same name
+//   - `#[wire]` types for the rows that travel between machines
+//   - `Node.start` with an enrolment, and `std.fmt` for the summary
+//
+// Run:
+//   hew build ray-tracer/farm.hew -o farm
+//   ./farm render tcp://0.0.0.0:9100 output.ppm      on the owner
+//   ./farm help tcp://OWNER:9100                     on each helper
+//
+// Output: the image in output.ppm, and how many rows each machine rendered
+import std.fmt;
+
+import std.fs;
+
+import std.io;
+
+import std.os;
+
+import std.sort;
+
+import std.work;
+
+import "tracer.hew";
+
+const POOL: string = "ray-tracer";
+
+const WIDTH: i64 = 800;
+
+const HEIGHT: i64 = 450;
+
+const SAMPLES: i64 = 20;
+
+#[wire]
+type Row {
+    index: i64 @1;
+    pixels: string @2;
+    host: string @3;
+}
+
+fn render(index: i64) -> Row {
+    let host = os.hostname() handle _ { "unknown" };
+    Row { index, pixels: render_row(build_scene(), Frame.new(WIDTH, HEIGHT, SAMPLES), index), host: f"{host}/{os.pid()}" }
+}
+
+fn own(output: string) fails dyn Error {
+    let started = instant.now();
+    var rows: Vec<string> = [];
+    var indexes: Vec<i64> = [];
+    for index in 0..HEIGHT {
+        rows.push("");
+        indexes.push(index);
+    }
+    var rendered: HashMap<string, i64> = HashMap.new();
+    // Rows arrive as they finish, in any order.
+    for row in work.map(POOL, indexes.into_iter(), |index: i64| render(index)) {
+        rows[row.index] = row.pixels;
+        rendered.insert(row.host, (rendered.get(row.host) ?? 0) + 1);
+    }
+    fs.write(output, Frame.new(WIDTH, HEIGHT, SAMPLES).header() + rows.join(""))?;
+    println(f"{output}: {HEIGHT} rows in {fmt.fixed(started.elapsed().millis() as f64 / 1000.0, 1)} s");
+    for host in sort.sort(rendered.keys()) {
+        println(f"  {host}: {rendered[host]} rows");
+    }
+}
+
+fn main() fails dyn Error {
+    let args = os.args();
+    let role = args.get(1) ?? "";
+    let address = args.get(2) ?? "";
+    if address.is_empty() || (role != "render" && role != "help") {
+        let _ = io.write_err("usage: farm render LISTEN [OUTPUT] | farm help OWNER\n");
+        exit(2);
+    }
+    if role == "render" {
+        Node.start(NodeConfig { listen: [address], key: "owner.key", cluster: "owner.enrollment", seeds: [] })?;
+        own(args.get(3) ?? "output.ppm")?;
+    } else {
+        Node.start(NodeConfig { listen: [], key: "helper.key", cluster: "helper.enrollment", seeds: [address] })?;
+        println("waiting for a render");
+        work.serve(POOL, |index: i64| render(index))?;
+        println("render finished");
+    }
+    Node.shutdown();
+}

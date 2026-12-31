@@ -51,3 +51,7 @@ jobs:
         run: make test
       - name: Exercise the durable job service
         run: make test-job-service
+      - name: Call Hew from a C program
+        run: make test-checkout
+      - name: Upgrade a running service
+        run: make test-rolling-upgrade

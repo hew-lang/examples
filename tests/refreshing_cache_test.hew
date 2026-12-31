@@ -1,0 +1,43 @@
+// refreshing_cache_test.hew — Tests for actors/refreshing-cache.hew
+//
+// Run: hew test tests/refreshing_cache_test.hew
+import "../actors/refreshing-cache.hew";
+
+fn cached(cache: RateCache, currency: string) -> Option<f64> {
+    cache.get(currency).expect("cache is running")
+}
+
+#[test]
+fn an_entry_expires_without_a_refresher() {
+    let cache = spawn RateCache { ttl: 200ms };
+    cache.put("EUR", 0.5).expect("cache is running");
+    assert(cached(cache, "EUR") == .Some(0.5));
+    sleep(250ms);
+    assert(cached(cache, "EUR") == .None);
+}
+
+#[test]
+fn an_entry_in_use_is_renewed_before_it_expires() {
+    let cache = spawn RateCache { ttl: 200ms };
+    let _refresher = spawn Refresher { cache };
+    let _ = convert(cache, 1.0, "EUR").expect("known currency");
+    for _ in 0..10 {
+        assert(cached(cache, "EUR").is_some());
+        sleep(50ms);
+    }
+}
+
+#[test]
+fn an_unused_entry_is_left_to_expire() {
+    let cache = spawn RateCache { ttl: 200ms };
+    let _refresher = spawn Refresher { cache };
+    let _ = convert(cache, 1.0, "JPY").expect("known currency");
+    sleep(300ms);
+    assert(cached(cache, "JPY") == .None);
+}
+
+#[test]
+fn an_unknown_currency_is_an_error() {
+    let cache = spawn RateCache { ttl: 200ms };
+    assert(convert(cache, 1.0, "XXX") == .Err("unknown currency XXX"));
+}

@@ -1,0 +1,235 @@
+// gateway.hew — An HTTP gateway that answers inside a fixed time budget
+//
+// A product page needs a price, and is nicer with recommendations. Both come
+// from back ends that can be slow, so the gateway gives each page 500 ms:
+//
+//   - The price is required. Two replicas serve it. The gateway asks the first
+//     and, if no answer has come after 80 ms, asks the second as well and takes
+//     whichever succeeds first (a hedged request).
+//   - Recommendations are optional and depend on the price's category. The
+//     gateway asks only if enough of the budget is left, and a page without
+//     them is still a 200.
+//   - A page that has no price when the budget runs out is a 504.
+//
+// Every back-end request carries the time it has left in `X-Timeout-Ms`, so a
+// back end can give up on work nobody is waiting for.
+//
+// Hew features:
+//   - `scope within`: one deadline that every request inside it shares
+//   - `concurrency.first_ok`: the first success, with the losers cancelled
+//   - `sleep_until`: the second replica starts a fixed time after the first
+//   - `deadline_remaining`: read what is left of the budget, to pass it on
+//   - `fork` per request, so a slow page holds up nobody else
+//
+// Run:
+//   hew run networking/gateway.hew
+//   curl -i http://localhost:8080/products/kettle     both back ends are quick
+//   curl -i http://localhost:8080/products/lamp       first price replica stalls
+//   curl -i http://localhost:8080/products/sofa       recommendations stall
+//   curl -i http://localhost:8080/products/piano      no replica answers: 504
+//   hew run networking/gateway.hew -- 8080 http://price-a http://price-b http://suggest
+// Without back-end URLs the gateway starts demonstration back ends itself.
+//
+// Tests: hew test tests/gateway_test.hew
+import std.concurrency;
+
+import std.encoding.json;
+
+import std.net;
+
+import std.net.http.client;
+
+import std.net.http.server as http;
+
+import std.os;
+
+const BUDGET: duration = 500ms;
+
+const HEDGE_AFTER: duration = 80ms;
+
+// The least time in which a request for recommendations is worth sending.
+const RECOMMENDATIONS_NEED: duration = 50ms;
+
+#[wire]
+pub type Price {
+    cents: i64 @1;
+    category: string @2;
+}
+
+#[wire]
+pub type Page {
+    product: string @1;
+    cents: i64 @2;
+    recommended: Vec<string> @3;
+}
+
+pub enum GatewayError {
+    // Every price replica failed; one message per replica.
+    NoPrice(Vec<string>);
+    TimedOut;
+}
+
+impl Display for GatewayError {
+    fn fmt(self) -> string {
+        match self {
+            .NoPrice(causes) => f"NoPrice: {causes.join("; ")}",
+            .TimedOut => f"TimedOut: no price within {BUDGET}",
+        }
+    }
+}
+
+impl Error for GatewayError {}
+
+pub type Backends {
+    prices: Vec<string>;
+    recommendations: string;
+}
+
+// Runs the same request against each replica, starting one more every
+// `stagger` until one succeeds. `Err` holds every replica's error.
+pub fn hedged<T: Send, E: Send>(attempts: Vec<fn[clone, send, suspends]() -> Result<T, E>>, stagger: duration) -> T fails Vec<E> {
+    let start = instant.now();
+    var staggered: Vec<fn[send, suspends]() -> Result<T, E>> = [];
+    var at = start;
+    for attempt in attempts {
+        let begin = at;
+        staggered.push(move || {
+            sleep_until(begin);
+            attempt()
+        });
+        at = at + stagger;
+    }
+    concurrency.first_ok(staggered)?
+}
+
+// GETs a back end, telling it how long the caller will wait.
+fn ask(url: string) -> string fails string {
+    var headers: Vec<(string, string)> = [];
+    if let .Some(left) = deadline_remaining() {
+        headers.push(("X-Timeout-Ms", f"{left.millis()}"));
+    }
+    let response = client.request("GET", url, "", headers) handle cause {
+        return error f"{url}: {cause}";
+    };
+    if response.status() != 200 {
+        return error f"{url}: status {response.status()}";
+    }
+    response.body() handle cause {
+        return error f"{url}: {cause}";
+    }
+}
+
+fn price(replicas: Vec<string>, product: string) -> Price fails GatewayError {
+    var attempts: Vec<fn[clone, send, suspends]() -> Result<string, string>> = [];
+    for replica in replicas {
+        let url = f"{replica}/price/{product}";
+        attempts.push(move || ask(url));
+    }
+    let body = hedged(attempts, HEDGE_AFTER) handle causes {
+        return error .NoPrice(causes);
+    };
+    json.decode<Price>(body) handle cause {
+        return error .NoPrice([f"{cause}"]);
+    }
+}
+
+fn recommendations(base: string, category: string) -> Vec<string> {
+    let body = ask(f"{base}/similar/{category}") handle _ {
+        return [];
+    };
+    json.decode<Vec<string>>(body) handle _ { [] }
+}
+
+pub fn product_page(backends: Backends, product: string) -> Page fails GatewayError {
+    let started = instant.now();
+    let found = scope within BUDGET {
+        price(backends.prices, product)
+    } handle failure {
+        return error .TimedOut;
+    };
+    let price = found?;
+    // A separate scope: running out of time here costs only the recommendations.
+    let left = BUDGET - started.elapsed();
+    let recommended: Vec<string> = if left < RECOMMENDATIONS_NEED {
+        []
+    } else {
+        scope within left {
+            recommendations(backends.recommendations, price.category)
+        } handle failure { [] }
+    };
+    Page { product, cents: price.cents, recommended }
+}
+
+fn respond(consume req: http.Request, status: i64, body: string) {
+    req.respond_json(status, body) handle cause {
+        println(f"  could not reply: {cause}");
+    };
+}
+
+fn serve(consume req: http.Request, backends: Backends) {
+    let path = req.path();
+    let .Some(product) = path.strip_prefix("/products/") else {
+        respond(req, 404, json.encode("try /products/{name}"));
+        return;
+    };
+    let started = instant.now();
+    let (status, body) = match product_page(backends, product) {
+        .Ok(page) => (200, json.encode(page)),
+        .Err(.TimedOut) => (504, json.encode(f"{GatewayError.TimedOut}")),
+        .Err(cause) => (502, json.encode(f"{cause}")),
+    };
+    println(f"  {path} -> {status} in {started.elapsed().millis()} ms");
+    respond(req, status, body);
+}
+
+// ── Demonstration back ends ───────────────────────────────────────────
+// Replicas under /a and /b serve prices; /similar serves recommendations.
+fn demo_reply(path: string) -> (duration, i64, string) {
+    match path {
+        "/a/price/lamp" | "/a/price/piano" | "/b/price/piano" | "/similar/seating" => (2s, 200, "null"),
+        "/a/price/kettle" | "/b/price/kettle" => (20ms, 200, json.encode(Price { cents: 3900, category: "kitchen" })),
+        "/b/price/lamp" => (20ms, 200, json.encode(Price { cents: 5400, category: "lighting" })),
+        "/a/price/sofa" | "/b/price/sofa" => (20ms, 200, json.encode(Price { cents: 89900, category: "seating" })),
+        "/similar/kitchen" => (30ms, 200, json.encode(["toaster", "teapot"])),
+        "/similar/lighting" => (30ms, 200, json.encode(["desk lamp"])),
+        _ => (0ms, 404, json.encode("no such item")),
+    }
+}
+
+fn demo_answer(consume req: http.Request) {
+    let (delay, status, body) = demo_reply(req.path());
+    sleep(delay);
+    // The gateway has hung up on a reply that is this late.
+    let _ = req.respond_json(status, body);
+}
+
+fn demo_serve(consume server: http.Server) {
+    scope {
+        for req in server.incoming() {
+            fork demo_answer(req);
+        }
+    };
+}
+
+fn demo_backends(base: string) -> Backends {
+    Backends { prices: [f"{base}/a", f"{base}/b"], recommendations: base }
+}
+
+fn main() fails dyn Error {
+    let args = os.args();
+    let port = args.get(1) ?? "8080";
+    let demo = http.listen("127.0.0.1:0").context("cannot start the demonstration back ends")?;
+    let backends = if args.len() > 3 {
+        Backends { prices: args[2 .. args.len() - 1], recommendations: args[args.len() - 1] }
+    } else {
+        demo_backends(f"http://127.0.0.1:{demo.port()}")
+    };
+    let server = http.listen(f":{port}").context(f"cannot listen on port {port}")?;
+    println(f"gateway on http://localhost:{port}/products/kettle");
+    scope {
+        fork demo_serve(demo);
+        for req in server.incoming() {
+            fork serve(req, backends);
+        }
+    };
+}

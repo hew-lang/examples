@@ -1,0 +1,101 @@
+// tcp-proxy.hew — A TCP load balancer
+//
+// Accepts connections on one port and forwards each to one of several
+// upstream servers, taking them in turn. An upstream that cannot be reached is
+// skipped, so one dead server costs a client only the connection attempt.
+//
+// The two directions run independently: a client that has finished sending
+// still receives the rest of the reply. Bytes are passed on as they arrive and
+// a slow reader slows its sender down, so memory use does not grow with the
+// size of a transfer.
+//
+// Ctrl-C or SIGTERM closes the listener; open connections run to their end.
+//
+// Hew features:
+//   - `conn.split()`: each half of a socket is owned by the copy that uses it
+//   - `stream.forward_io`: copy a stream to a sink, pass on the end of input
+//     and report a read failure
+//   - `scope`: a connection's two copies start and end together
+//   - `for conn in listener.incoming()`, which ends on a shutdown request
+//
+// Run (the key-value store in kv-store/ makes a good upstream):
+//   hew run kv-store/kv-store.hew &
+//   hew run networking/tcp-proxy.hew -- :9000 localhost:7878 localhost:7879
+//   printf 'SET a 1\nGET a\nQUIT\n' | nc localhost 9000
+//
+// Output: one line per connection when it opens and one when it closes
+//
+// Tests: hew test tests/tcp_proxy_test.hew
+import std.fs;
+
+import std.io;
+
+import std.net;
+
+import std.os;
+
+import std.stream;
+
+const CONNECT_TIMEOUT: duration = 2s;
+
+// Connects to the first reachable upstream, trying them in order from `first`
+// and wrapping around.
+pub fn connect_any(upstreams: Vec<string>, first: i64) -> (string, net.Connection) fails string {
+    var failures: Vec<string> = [];
+    for offset in 0..upstreams.len() {
+        let address = upstreams[(first + offset) % upstreams.len()];
+        match net.connect_timeout(address, CONNECT_TIMEOUT) {
+            .Ok(connection) => return (address, connection),
+            .Err(cause) => failures.push(f"{address}: {cause}"),
+        }
+    }
+    return error failures.join("; ");
+}
+
+fn copy(consume from: stream.Stream<Result<bytes, fs.IoError>>, consume to: stream.Sink<bytes>, direction: string) {
+    stream.forward_io(from, to) handle cause {
+        println(f"  {direction}: {cause}");
+    }
+}
+
+// Copies both ways until each side has finished sending.
+pub fn relay(consume client: net.Connection, consume server: net.Connection) {
+    let (from_client, to_client) = client.split();
+    let (from_server, to_server) = server.split();
+    scope {
+        fork copy(from_client, to_server, "client to server");
+        copy(from_server, to_client, "server to client");
+    };
+}
+
+fn serve(consume client: net.Connection, number: i64, upstreams: Vec<string>) {
+    let (address, server) = connect_any(upstreams, number) handle cause {
+        println(f"#{number} refused: {cause}");
+        return;
+    };
+    println(f"#{number} open: {address}");
+    relay(client, server);
+    println(f"#{number} closed");
+}
+
+fn main() -> i32 {
+    let args = os.args();
+    if args.len() < 3 {
+        let _ = io.write_err("usage: tcp-proxy LISTEN UPSTREAM...\n");
+        return 2;
+    }
+    let listener = net.listen(args[1]) handle cause {
+        let _ = io.write_err(f"cannot listen on {args[1]}: {cause}\n");
+        return 1;
+    };
+    let upstreams = args[2..];
+    println(f"forwarding {args[1]} to {upstreams.join(", ")}");
+    scope {
+        var number = 0;
+        for client in listener.incoming() {
+            fork serve(client, number, upstreams);
+            number += 1;
+        }
+    };
+    0
+}

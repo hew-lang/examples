@@ -1,0 +1,37 @@
+// gateway_test.hew — Tests for the hedged requests in networking/gateway.hew
+//
+// Run: hew test tests/gateway_test.hew
+import "../networking/gateway.hew";
+
+fn after(delay: duration, answer: Result<string, string>) -> Result<string, string> {
+    sleep(delay);
+    answer
+}
+
+#[test]
+fn a_quick_first_replica_answers_alone() {
+    let started = instant.now();
+    let answer = hedged([|| after(10ms, .Ok("a")), || after(10ms, .Ok("b"))], 80ms);
+    assert(answer == .Ok("a"));
+    assert(started.elapsed() < 80ms);
+}
+
+#[test]
+fn a_stalled_first_replica_costs_only_the_stagger() {
+    let started = instant.now();
+    let answer = hedged([|| after(10s, .Ok("a")), || after(10ms, .Ok("b"))], 80ms);
+    assert(answer == .Ok("b"));
+    assert(started.elapsed() < 1s);
+}
+
+#[test]
+fn an_early_failure_does_not_beat_a_later_answer() {
+    let answer = hedged([|| after(1ms, .Err("a is down")), || after(10ms, .Ok("b"))], 80ms);
+    assert(answer == .Ok("b"));
+}
+
+#[test]
+fn every_error_is_reported_when_all_replicas_fail() {
+    let answer = hedged([|| after(1ms, .Err("a is down")), || after(1ms, .Err("b is down"))], 80ms);
+    assert(answer == .Err(["a is down", "b is down"]));
+}

@@ -142,6 +142,10 @@ actor Store {
     let db: sqlite.Db;
     var stopping: bool = false;
 
+    init(database: sqlite.Db) {
+        db = database;
+    }
+
     receive fn shutdown() {
         stopping = true;
     }
@@ -300,7 +304,13 @@ fn wait_cancel(store: Store, id: i64) {
 }
 
 actor Worker {
-    receive fn run(store: Store, work: Assignment) fails ServiceError {
+    let store: Store;
+
+    init(jobs: Store) {
+        store = jobs;
+    }
+
+    receive fn run(work: Assignment) fails ServiceError {
         var state: Job = .Queued;
         let _ = state.step(.Submit).expect("machine event settles within its transition limit");
         let _ = state.step(.Validated).expect("machine event settles within its transition limit");
@@ -356,11 +366,15 @@ actor Worker {
     }
 }
 
-supervisor Workers {
+// Each child is wired to what it uses, so stopping the service stops the workers
+// first, then the store, and closes the database last.
+supervisor Service(path: string) {
     strategy: one_for_one;
     intensity: 5 within 60s;
-    child first: Worker;
-    child second: Worker;
+    child db: sqlite.Db { path };
+    child store: Store wired_to: { database: db };
+    child first: Worker wired_to: { jobs: store };
+    child second: Worker wired_to: { jobs: store };
 }
 
 fn lane(store: Store, worker: Worker) {
@@ -368,7 +382,7 @@ fn lane(store: Store, worker: Worker) {
         match store.claim().expect("claim durable work") {
             .None => sleep(20ms),
             .Some(work) => {
-                if let .Err(error) = worker.run(store, work) {
+                if let .Err(error) = worker.run(work) {
                     store.record(work.id, work.attempt, "Interrupted", 0, f"worker stopped: {error}; inspect effects before retrying").expect("record interruption");
                     if let .Trapped(_) = error {
                         restarted(worker);
@@ -484,12 +498,11 @@ fn main() fails ServiceError {
     let args = os.args();
     let path = args.get(1) ?? "jobs.db";
     let port = args.get(2) ?? "8080";
-    let db = spawn sqlite.Db { path };
-    let store = spawn Store { db };
+    let service = spawn Service { path };
+    let store = service.store;
     store.initialize()?;
-    let workers = spawn Workers;
-    let first = fork lane(store, workers.first);
-    let second = fork lane(store, workers.second);
+    let first = fork lane(store, service.first);
+    let second = fork lane(store, service.second);
     let listener = net.listen(f"127.0.0.1:{port}") handle error {
         return error .Invalid(f"listen: {error}");
     };
@@ -513,10 +526,6 @@ fn main() fails ServiceError {
     store.shutdown().expect("store available");
     await first;
     await second;
-    stop(workers);
-    stopped(workers);
-    stop(store);
-    stopped(store);
-    stop(db);
-    stopped(db);
+    stop(service);
+    stopped(service);
 }
