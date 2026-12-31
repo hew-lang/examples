@@ -171,3 +171,7 @@ test-bootstrap:
 
 $(CATEGORIES): $$(filter build/$$@/%,$$(BINARIES))
 	@echo "Built $@ examples."
+
+# What CI runs. Run it before pushing.
+.PHONY: preflight
+preflight: check test test-job-service test-checkout test-rolling-upgrade
