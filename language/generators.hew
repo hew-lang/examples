@@ -125,8 +125,12 @@ fn main() {
     // A stream from an actor, consumed with an ordinary `for`.
     let sensor = spawn Sensor { readings: 4 };
     print("sensor samples:");
-    for value in sensor.samples() {
-        print(f" {value}");
+    // An actor stream yields `Result`s, since the actor can fail mid-stream.
+    for item in sensor.samples() {
+        match item {
+            .Ok(value) => print(f" {value}"),
+            .Err(e) => print(f" (stream failed: {e:?})"),
+        }
     }
     println("");
     stop(sensor);

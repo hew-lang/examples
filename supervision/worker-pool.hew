@@ -1,10 +1,8 @@
 // worker-pool.hew — A supervised pool of interchangeable workers
 //
-// `pool name: Actor { keys } count: N` declares N identical children under a
-// `simple_one_for_one` supervisor. `sup.workers.len()` is N and
-// `sup.workers[i]` is member i, a stable role that restarts on its own if its
-// actor crashes: one bad job takes down one worker for a moment, never the
-// pool.
+// Start three permanent members of a supervisor's `children` set. Keep each
+// handle in a vector so a lane can reach its worker even after a restart.
+// The supervisor replaces only the worker that crashed.
 //
 // Jobs are dealt round-robin into one lane per worker, and the lanes run
 // concurrently, each in its own forked task. Job 13 is poison and crashes the
@@ -13,9 +11,8 @@
 // notice. `main` prints only after every lane is done, so the output does not
 // depend on how the lanes interleave.
 //
-// Hew features: `pool ... count: N` under `simple_one_for_one`, indexed pool
-// roles, `fork` per lane joined with `await`, `restarted`, `ActorError` kept
-// in a record, `sort.sort_by`.
+// Hew features: `children` and `one_for_one`, `fork` per lane joined with
+// `await`, `restarted`, crash diagnostics and `sort.sort_by`.
 //
 // Run: hew run supervision/worker-pool.hew
 //
@@ -24,6 +21,8 @@
 // the crash on stderr.
 //
 // Tests: hew test tests/worker_pool_test.hew
+import std.failure;
+
 import std.sort;
 
 pub actor Worker {
@@ -42,18 +41,33 @@ pub actor Worker {
     }
 }
 
+const WORKERS: i64 = 3;
+
 pub supervisor Pool {
-    strategy: simple_one_for_one;
+    strategy: one_for_one;
     intensity: 5 within 10s;
 
-    pool workers: Worker count: 3;
+    children workers: Worker max: WORKERS restart: permanent;
 }
 
-// What became of one job: its square, or why the worker crashed on it.
+pub fn start_workers(pool: Pool) -> Vec<Worker> {
+    var workers: Vec<Worker> = [];
+    for _ in 0..WORKERS {
+        workers.push(spawn pool.workers {}.expect("start worker"));
+    }
+    workers
+}
+
+// A lane keeps the diagnostic for each job, never an unsent request.
+pub enum JobFailure {
+    Trapped(failure.CrashInfo);
+    Unavailable(string);
+}
+
 pub type Outcome {
     job: i64;
     slot: i64;
-    result: Result<i64, ActorError<Never>>;
+    result: Result<i64, JobFailure>;
 }
 
 // Feeds one worker its jobs in order. A crash fails only the job that caused
@@ -63,10 +77,11 @@ pub fn run_lane(worker: Worker, slot: i64, jobs: Vec<i64>) -> Vec<Outcome> {
     for job in jobs {
         match worker.process(job) {
             .Ok(square) => outcomes.push(Outcome { job, slot, result: .Ok(square) }),
-            .Err(error) => {
-                outcomes.push(Outcome { job, slot, result: .Err(error) });
+            .Err(.Trapped(info)) => {
+                outcomes.push(Outcome { job, slot, result: .Err(.Trapped(info)) });
                 restarted(worker);
             }
+            .Err(error) => outcomes.push(Outcome { job, slot, result: .Err(.Unavailable(f"{error}")) }),
         }
     }
     outcomes
@@ -83,16 +98,17 @@ pub fn lane_jobs(jobs: Vec<i64>, slot: i64, lanes: i64) -> Vec<i64> {
 
 fn main() {
     let pool = spawn Pool;
-    let size = pool.workers.len();
+    let workers = start_workers(pool);
+    let size = workers.len();
     let jobs = [10, 11, 12, 13, 14, 15, 16];
     println(f"{jobs.len()} jobs across {size} workers");
     var dealt: Vec<Vec<i64>> = [];
     for slot in 0..size {
         dealt.push(lane_jobs(jobs, slot, size));
     }
-    var lanes = [fork run_lane(pool.workers[0], 0, dealt[0])];
+    var lanes = [fork run_lane(workers[0], 0, dealt[0])];
     for slot in 1..size {
-        lanes.push(fork run_lane(pool.workers[slot], slot, dealt[slot]));
+        lanes.push(fork run_lane(workers[slot], slot, dealt[slot]));
     }
     var outcomes: Vec<Outcome> = [];
     for lane in await lanes {
@@ -101,13 +117,14 @@ fn main() {
     for outcome in sort.sort_by(outcomes, |a, b| a.job < b.job) {
         match outcome.result {
             .Ok(square) => println(f"  job {outcome.job}: {square}"),
-            .Err(reason) => println(f"  job {outcome.job}: worker {outcome.slot} crashed ({reason})"),
+            .Err(.Trapped(info)) => println(f"  job {outcome.job}: worker {outcome.slot} crashed ({info.message})"),
+            .Err(.Unavailable(why)) => println(f"  job {outcome.job}: worker {outcome.slot} unavailable ({why})"),
         }
     }
     // A restart starts a worker's count over, so the crashed slot shows only
     // the jobs it finished after coming back.
     for slot in 0..size {
-        let done = pool.workers[slot].completed().expect("worker is running");
+        let done = workers[slot].completed().expect("worker is running");
         println(f"worker {slot}: {done} completed since its last start");
     }
     stop(pool);

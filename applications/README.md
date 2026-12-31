@@ -30,7 +30,7 @@ HEW_ECOSYSTEM_DIR=../ecosystem make build/applications/<name>
 | [wordsearch](#wordsearchhew) | Word search puzzle generator | `Option` grid lookups, direction table, seeded randomness |
 | [file-io](#file-iohew) | Count lines and save a report | UTF-8 input, atomic writes and a new output directory |
 | [job_runner](#job_runnerhew) | Job runner that retries by failure kind | `fails` handlers, `ActorError.Failed` versus a crash, `fork` and `await` |
-| [sqlite_demo](#sqlite_demohew--ecosystem) | In-memory SQLite queries | database actor, `From<ActorError>`, bound parameters |
+| [sqlite_demo](#sqlite_demohew--ecosystem) | In-memory SQLite queries | database actor, `From<ActorError<sqlite.SqliteError, Req>>`, bound parameters |
 | [blog_cms](#blog_cmshew--ecosystem) | Blog with an admin panel | HTTP and SQLite actors, routing enum, HTML escaping |
 | [csv_pg_stats](#csv_pg_statshew--ecosystem) | CSV to PostgreSQL to HTML report | PostgreSQL actor, `hew.math.stats`, `Option<Summary>` |
 | [image_batch](#image_batchhew--ecosystem) | Batch image resizing | one ImageMagick actor per image, `try_to_i32` |
@@ -176,7 +176,7 @@ Runs a batch of jobs in rounds on a pool of three worker actors and decides
 each job's fate by how its attempt ended. The worker's handler is declared
 `fails WorkError`, so the caller can tell a transient error (retry), a
 permanent one (give up at once) and a worker crash (retry on the replacement)
-apart in one `match` over `ActorError<WorkError>`. Each round starts its calls
+apart in one `match` over `ActorError<WorkError, Req>`. Each round starts its calls
 with `fork` and collects the replies in order with `await`, so the work runs
 concurrently and the output is still deterministic.
 

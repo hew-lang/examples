@@ -165,12 +165,13 @@ fn main() {
     // the totals are printed.
     let reads = await fork [cache.get("Ottawa"), cache.get("Iqaluit"), cache.get("Halifax")];
     var found = 0;
-    for read in reads {
+    let total = reads.len();
+    for read in reads.into_iter() {
         if read.expect("cache is running").is_some() {
             found += 1;
         }
     }
-    println(f"Concurrent reads: {found} of {reads.len()} found");
+    println(f"Concurrent reads: {found} of {total} found");
     let stats = cache.stats().expect("cache is running");
     println(f"Totals: {stats.hits} hits, {stats.misses} misses, {stats.evictions} evictions");
 }

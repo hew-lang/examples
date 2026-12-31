@@ -141,7 +141,7 @@ actor Guard {
                 record(.Failure);
                 let why = match failure {
                     .Failed(why) => f"{why}",
-                    other => f"{other}",
+                    _ => f"{failure}",
                 };
                 return error .Unavailable(why);
             }

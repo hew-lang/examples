@@ -36,7 +36,7 @@ fn main() fails dyn Error {
     if let .Some(directory) = args.get(2) {
         // An existing directory belongs to its caller. Create ours before writing.
         fs.mkdir(directory)?;
-        let output = path.combine(directory, "summary.txt");
+        let output = path.join(directory, "summary.txt");
         fs.write_atomic(output, f"{report}\n".to_bytes())?;
         println(f"Saved {output}");
     }

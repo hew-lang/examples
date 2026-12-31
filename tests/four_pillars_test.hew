@@ -36,7 +36,7 @@ fn station_restarts_the_alarm_and_keeps_the_stats() {
         _ => panic("expected the actor crash"),
     }
     restarted(station.alarm);
-    assert(station.alarm.check(Reading { station: "a", celsius: 36 }) == .Ok(true));
+    assert(station.alarm.check(Reading { station: "a", celsius: 36 }).expect("actor replied"));
     assert(station.stats.summary().expect("stats is running").readings == 1);
     stop(station);
     stopped(station);

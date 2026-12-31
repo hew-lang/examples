@@ -19,7 +19,7 @@
 //   - an actor per connection sharing one supervised worker pool, started
 //     with a one-way `mailbox(session)` send so the accept loop never waits
 //   - consuming a failing generator: each row is `Ok(pixels)` or the
-//     worker's `ActorError`, which becomes an -ERR reply
+//     worker's error, which becomes an -ERR reply
 // Run:
 //   hew run ray-tracer/ray-server.hew
 //   printf 'RENDER 200 112 5\nQUIT\n' | nc localhost 7879 > output.ppm
@@ -28,13 +28,15 @@
 //         PPM readers such as ImageMagick ignore because it follows the
 //         last pixel
 // Tests:  hew test tests/ray_server_test.hew
+import std.fs;
+
 import std.net;
 
 import std.stream.{Sink, Stream};
 
 import std.string;
 
-import tracer.{Frame, RenderPool, render_rows};
+import tracer.{Frame, RenderPool, RowRenderer, render_rows, start_renderers};
 
 const PORT: i64 = 7879;
 
@@ -105,12 +107,16 @@ pub fn parse(line: string) -> Request fails RequestError {
 // One per connection. It owns both halves of the socket and lives until the
 // client sends QUIT or hangs up.
 actor Session {
-    let pool: RenderPool;
-    let lines: Stream<string>;
+    let workers: Vec<RowRenderer>;
+    let lines: Stream<Result<string, fs.IoError>>;
     let replies: Sink<bytes>;
 
     receive fn run() {
-        while let .Some(line) = lines.recv() {
+        while let .Some(item) = lines.recv() {
+            let line = item handle error {
+                println(f"client read failed: {error}");
+                break;
+            };
             match parse(line) {
                 .Ok(.Render { width, height, samples }) => render(Frame.new(width, height, samples)),
                 .Ok(.Ping) => send("+PONG\n"),
@@ -125,7 +131,7 @@ actor Session {
     fn render(frame: Frame) {
         println(f"rendering {frame.width}x{frame.height} at {frame.samples} samples");
         send(frame.header());
-        for row in render_rows(pool, frame) {
+        for row in render_rows(workers, frame) {
             match row {
                 .Ok(pixels) => if replies.send(pixels.to_bytes()).is_err() {
                     println("client went away; render abandoned");
@@ -168,10 +174,11 @@ fn main() fails ServerError {
         return error .Listen { port: PORT, cause };
     };
     let pool = spawn RenderPool;
+    let workers = start_renderers(pool);
     println(f"Ray server listening on port {PORT}");
     for conn in listener.incoming() {
         let (input, output) = conn.split();
-        let session = spawn Session { pool, lines: input.lines(), replies: output };
+        let session = spawn Session { workers, lines: input.lines(), replies: output };
         // Hand the session its work without waiting, so the next client can
         // connect. A session that cannot start costs only its own client.
         if let .Err(e) = mailbox(session).run() {

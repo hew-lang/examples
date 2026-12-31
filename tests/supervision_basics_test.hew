@@ -49,7 +49,9 @@ fn transient_child_stays_down_after_a_clean_stop() {
     assert(ticks(jobs.task, 1) == 1);
     jobs.task.finish().expect("task is running");
     restarted(jobs.task);
-    assert(jobs.task.tick() == .Err(.Dead));
+    let .Err(.Dead) = jobs.task.tick() else {
+        panic("expected a dead actor");
+    };
     stop(jobs);
     stopped(jobs);
 }

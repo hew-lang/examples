@@ -34,6 +34,10 @@ fn batch_fork_returns_partials_in_call_order() {
     let a = spawn Mapper;
     let b = spawn Mapper;
     let partials = await fork [a.count_words("one"), b.count_words("two two")];
-    assert(partials[0].expect("mapper is running")["one"] == 1);
-    assert(partials[1].expect("mapper is running")["two"] == 2);
+    assert(partials.len() == 2);
+    var results = partials.into_iter();
+    let first = results.next().expect("first reply");
+    let second = results.next().expect("second reply");
+    assert(first.expect("mapper is running")["one"] == 1);
+    assert(second.expect("mapper is running")["two"] == 2);
 }

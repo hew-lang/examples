@@ -67,8 +67,8 @@ impl Display for AppError {
 
 impl Error for AppError {}
 
-impl From<ActorError<sqlite.SqliteError>> for AppError {
-    fn from(value: ActorError<sqlite.SqliteError>) -> AppError {
+impl<Req> From<ActorError<sqlite.SqliteError, Req>> for AppError {
+    fn from(value: ActorError<sqlite.SqliteError, Req>) -> AppError {
         match value {
             ActorError.Failed(error) => AppError.Database(sqlite.error_message(error)),
             _ => AppError.NoReply,
@@ -76,8 +76,8 @@ impl From<ActorError<sqlite.SqliteError>> for AppError {
     }
 }
 
-impl From<ActorError<http.HttpError>> for AppError {
-    fn from(value: ActorError<http.HttpError>) -> AppError {
+impl<Req> From<ActorError<http.HttpError, Req>> for AppError {
+    fn from(value: ActorError<http.HttpError, Req>) -> AppError {
         match value {
             ActorError.Failed(error) => AppError.Http(http.error_message(error)),
             _ => AppError.NoReply,

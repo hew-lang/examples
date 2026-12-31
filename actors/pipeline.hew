@@ -16,7 +16,7 @@
 // built from its last stage backwards.
 //
 // Hew features: actor handles as typed fields, `fails` handlers, `?` across
-// actor calls via `impl From<ActorError<E>>`, `handle`, `let ... else`.
+// actor calls via `impl<Req> From<ActorError<E, Req>>`, `handle`, `let ... else`.
 //
 // Run: hew run actors/pipeline.hew
 //
@@ -45,19 +45,19 @@ impl Error for IngestError {}
 
 // A stage's own refusal passes through as it is; anything else means the
 // next stage never answered.
-impl From<ActorError<IngestError>> for IngestError {
-    fn from(value: ActorError<IngestError>) -> IngestError {
+impl<Req> From<ActorError<IngestError, Req>> for IngestError {
+    fn from(value: ActorError<IngestError, Req>) -> IngestError {
         match value {
             .Failed(why) => why,
-            other => .Unavailable(f"{other}"),
+            _ => .Unavailable(f"{value}"),
         }
     }
 }
 
 // The Store cannot refuse a record, so any failure to reach it is
 // `Unavailable`.
-impl From<ActorError<Never>> for IngestError {
-    fn from(value: ActorError<Never>) -> IngestError {
+impl<Req> From<ActorError<Never, Req>> for IngestError {
+    fn from(value: ActorError<Never, Req>) -> IngestError {
         .Unavailable(f"{value}")
     }
 }

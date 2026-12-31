@@ -61,8 +61,8 @@ impl Display for ServiceError {
 
 impl Error for ServiceError {}
 
-impl From<ActorError<sqlite.SqliteError>> for ServiceError {
-    fn from(value: ActorError<sqlite.SqliteError>) -> ServiceError {
+impl<Req> From<ActorError<sqlite.SqliteError, Req>> for ServiceError {
+    fn from(value: ActorError<sqlite.SqliteError, Req>) -> ServiceError {
         match value {
             .Failed(cause) => .Database(sqlite.error_message(cause)),
             _ => .Unavailable,
@@ -70,8 +70,8 @@ impl From<ActorError<sqlite.SqliteError>> for ServiceError {
     }
 }
 
-impl From<ActorError<ServiceError>> for ServiceError {
-    fn from(value: ActorError<ServiceError>) -> ServiceError {
+impl<Req> From<ActorError<ServiceError, Req>> for ServiceError {
+    fn from(value: ActorError<ServiceError, Req>) -> ServiceError {
         match value {
             .Failed(cause) => cause,
             _ => .Unavailable,
@@ -357,9 +357,10 @@ actor Worker {
 }
 
 supervisor Workers {
-    strategy: simple_one_for_one;
+    strategy: one_for_one;
     intensity: 5 within 60s;
-    pool workers: Worker count: 2;
+    child first: Worker;
+    child second: Worker;
 }
 
 fn lane(store: Store, worker: Worker) {
@@ -386,10 +387,14 @@ fn respond(connection: net.Connection, status: i64, body: string) {
 fn serve(connection: net.Connection, table: router.Router<Endpoint>, store: Store) {
     var raw = bytes.new();
     loop {
-        let chunk = connection.recv() ?? bytes.new();
-        if chunk.is_empty() {
-            return;
-        }
+        let chunk = match connection.recv() {
+            .Ok(.Some(data)) => data,
+            .Ok(.None) => return,
+            .Err(error) => {
+                println(f"request read failed: {error}");
+                return;
+            }
+        };
         raw.append(chunk);
         if raw.len() > 131072 {
             respond(connection, 413, json.encode("request too large"));
@@ -483,8 +488,8 @@ fn main() fails ServiceError {
     let store = spawn Store { db };
     store.initialize()?;
     let workers = spawn Workers;
-    let first = fork lane(store, workers.workers[0]);
-    let second = fork lane(store, workers.workers[1]);
+    let first = fork lane(store, workers.first);
+    let second = fork lane(store, workers.second);
     let listener = net.listen(f"127.0.0.1:{port}") handle error {
         return error .Invalid(f"listen: {error}");
     };

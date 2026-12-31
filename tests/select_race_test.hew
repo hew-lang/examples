@@ -1,5 +1,5 @@
 // select_race_test.hew — Tests for actors/select-race.hew: `select` takes
-// the first reply or its deadline, and `race` yields the quickest operand.
+// the first reply or its deadline, and returns the quickest quote.
 //
 // Run: hew test tests/select_race_test.hew
 import "../actors/select-race.hew";
@@ -24,6 +24,6 @@ fn lookup_within_returns_a_reply_that_beats_the_deadline() {
 }
 
 #[test]
-fn race_yields_the_quickest_quote() {
+fn select_yields_the_quickest_quote() {
     assert(quickest_quote() == "42c from fast supplier");
 }

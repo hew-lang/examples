@@ -19,7 +19,7 @@
 //
 // Hew features:
 //   - a handler declared `fails WorkError`: the caller gets a
-//     `Result<i64, ActorError<WorkError>>`, and one `match` tells the
+//     `Result<i64, ActorError<WorkError, Req>>`, and one `match` tells the
 //     handler's own errors (`.Failed(e)`) apart from a crash
 //   - a `Status` enum per job, updated by a plain `decide` function
 //   - `fork` each call, then `await` the Vec of tasks: the replies come back
@@ -75,10 +75,12 @@ actor Worker {
     }
 }
 
+const WORKERS: i64 = 3;
+
 pub supervisor WorkerPool {
-    strategy: simple_one_for_one;
+    strategy: one_for_one;
     intensity: 10 within 60s;
-    pool workers: Worker count: 3;
+    children workers: Worker max: WORKERS restart: permanent;
 }
 
 // Where a job stands between rounds.
@@ -89,7 +91,7 @@ pub enum Status {
 }
 
 // Whether another attempt could end differently.
-fn retryable(e: ActorError<WorkError>) -> bool {
+fn retryable<Req>(e: ActorError<WorkError, Req>) -> bool {
     match e {
         .Failed(.Transient(_)) => true,
         .Failed(.Permanent(_)) => false,
@@ -101,15 +103,15 @@ fn retryable(e: ActorError<WorkError>) -> bool {
     }
 }
 
-fn reason(e: ActorError<WorkError>) -> string {
+fn reason<Req>(e: ActorError<WorkError, Req>) -> string {
     match e {
         .Failed(work_error) => f"{work_error}",
-        other => f"{other}",
+        _ => f"{e}",
     }
 }
 
 // A job's status once attempt number `attempt` has ended with `reply`.
-pub fn decide(attempt: i64, reply: Result<i64, ActorError<WorkError>>) -> Status {
+pub fn decide<Req>(attempt: i64, reply: Result<i64, ActorError<WorkError, Req>>) -> Status {
     match reply {
         .Ok(value) => .Done { value, attempts: attempt },
         .Err(e) if retryable(e) && attempt < MAX_ATTEMPTS => .Waiting { attempts: attempt },
@@ -154,7 +156,10 @@ fn main() {
         Work { name: "totals", input: "9223372036854775807 1", flaky_attempts: 0 },
     ];
     let pool = spawn WorkerPool;
-    let workers = pool.workers;
+    var workers: Vec<Worker> = [];
+    for _ in 0..WORKERS {
+        workers.push(spawn pool.workers {}.expect("start worker"));
+    }
     var jobs: Vec<Status> = [Status.Waiting { attempts: 0 }; work.len()];
     var round = 0;
     loop {
@@ -166,8 +171,8 @@ fn main() {
         round += 1;
         println(f"round {round}: {batch.len()} jobs on {workers.len()} workers");
         // A worker that crashed last round is being replaced; wait for it.
-        for w in 0..workers.len() {
-            restarted(workers[w]);
+        for worker in workers {
+            restarted(worker);
         }
         // Start every call before waiting for any.
         let first = batch[0];

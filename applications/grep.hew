@@ -115,21 +115,9 @@ fn reason(e: fs.IoError) -> string {
     match e {
         .NotFound(_) => "no such file",
         .PermissionDenied(_) => "permission denied",
-        // fs.read reports text that is not valid UTF-8 as Other(0).
-        .Other(0) => "not a UTF-8 text file",
+        .InvalidUtf8(_) => "not a UTF-8 text file",
         _ => f"cannot read ({e})",
     }
-}
-
-// The lines of `text`. A final newline ends the last line rather than
-// starting an empty one, and an empty file has no lines at all, as `grep -v`
-// and `grep -c` expect.
-pub fn lines_of(text: string) -> Vec<string> {
-    var lines = text.lines();
-    if text.is_empty() || text.ends_with("\n") {
-        let _ = lines.pop();
-    }
-    lines
 }
 
 // Search one file, print what it selects, and return how many lines were
@@ -141,7 +129,7 @@ fn search(path: string, opts: Options, pattern: string) -> i64 fails fs.IoError 
         false => "",
     };
     var selected = 0;
-    for (index, line) in iter.enumerate(lines_of(text).iter()) {
+    for (index, line) in iter.enumerate(text.lines().iter()) {
         if opts.query.matches_pattern(line, pattern) {
             selected += 1;
             if !opts.count_only {

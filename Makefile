@@ -26,7 +26,7 @@ TEST_SOURCES := $(filter tests/%,$(SOURCES))
 RUNNABLE_SOURCES := $(filter-out $(TEST_SOURCES),$(SOURCES))
 BINARIES := $(patsubst %.hew,build/%,$(RUNNABLE_SOURCES))
 
-.PHONY: all help clean run test test-bootstrap check lint packages job-service test-job-service $(CATEGORIES)
+.PHONY: all help clean run test test-bootstrap check lint packages job-service test-job-service FORCE $(CATEGORIES)
 
 define HELP_TEXT
 Hew examples
@@ -93,7 +93,7 @@ all: packages $(BINARIES)
 
 packages:
 	@HEW_BIN="$(HEW_BIN)" HEW_ECOSYSTEM_DIR="$(HEW_ECOSYSTEM_DIR)" scripts/bootstrap-packages.sh
-	@cd apps/job_service && $(HEW_RUN) install --locked
+	@cd apps/job_service && $(HEW_RUN) pkg install --locked
 
 build/applications/blog_cms build/applications/sqlite_demo build/applications/csv_pg_stats build/applications/image_batch: | packages
 
@@ -103,6 +103,14 @@ build/apps/job_service/main: apps/job_service/main.hew machines/job_pipeline.hew
 
 test-job-service: job-service
 	@python3 apps/job_service/test_service.py build/apps/job_service/main
+
+# Rebuild programs after a compiler change: each links that release's runtime.
+$(BINARIES): build/.compiler
+
+build/.compiler: FORCE
+	@mkdir -p build
+	@$(HEW_RUN) --version > $@.new
+	@if cmp -s $@.new $@; then true; else cp $@.new $@; fi
 
 build/%: %.hew
 	@mkdir -p $(dir $@)

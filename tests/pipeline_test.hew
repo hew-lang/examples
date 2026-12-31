@@ -11,12 +11,19 @@ fn users() -> HashMap<i64, string> {
     known
 }
 
+fn expect_failure<T, Req>(reply: Result<T, ActorError<IngestError, Req>>, expected: IngestError) {
+    match reply {
+        .Err(.Failed(why)) => assert(why == expected),
+        _ => panic("expected a handler failure"),
+    }
+}
+
 #[test]
 fn valid_lines_are_stored_in_order() {
     let store = spawn Store;
     let parser = spawn Parser { next: spawn Enricher { users: users(), next: store } };
-    assert(parser.ingest("17 login") == .Ok(1));
-    assert(parser.ingest(" 17   logout ") == .Ok(2));
+    assert(parser.ingest("17 login").expect("actor replied") == 1);
+    assert(parser.ingest(" 17   logout ").expect("actor replied") == 2);
     let stored = store.records().expect("store is running");
     assert(stored == [Record { user: "ana", action: "login" }, Record { user: "ana", action: "logout" }]);
 }
@@ -25,9 +32,9 @@ fn valid_lines_are_stored_in_order() {
 fn refusals_pass_back_through_every_stage() {
     let store = spawn Store;
     let parser = spawn Parser { next: spawn Enricher { users: users(), next: store } };
-    assert(parser.ingest("17") == .Err(.Failed(.Malformed("expected `<user id> <action>`"))));
-    assert(parser.ingest("x9 login") == .Err(.Failed(.Malformed("user id `x9` is not a number"))));
-    assert(parser.ingest("99 login") == .Err(.Failed(.UnknownUser(99))));
+    expect_failure(parser.ingest("17"), .Malformed("expected `<user id> <action>`"));
+    expect_failure(parser.ingest("x9 login"), .Malformed("user id `x9` is not a number"));
+    expect_failure(parser.ingest("99 login"), .UnknownUser(99));
     assert(store.records().expect("store is running") == []);
 }
 

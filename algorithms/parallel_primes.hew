@@ -89,7 +89,7 @@ pub fn count_segments(limit: i64, workers: i64, base: Vec<i64>) -> Vec<SegmentCo
         requests.push(fork sieves[i].count_primes(base));
     }
     var segments: Vec<SegmentCount> = [];
-    for reply in await requests {
+    for reply in (await requests).into_iter() {
         segments.push(reply.expect("segment sieve is running"));
     }
     segments
