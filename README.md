@@ -211,7 +211,7 @@ locked source paths. Without that setting, bootstrap clones the pinned revision
 into `.hew/ecosystem-source`. Setup requires git, rsync, a Rust toolchain and
 pkg-config; `image_batch` also needs ImageMagick (MagickWand).
 
-CI uses the Hew 0.15.0-rc8 SDK. Bootstrap pins an immutable ecosystem source
+CI uses the Hew 0.15.0 SDK. Bootstrap pins an immutable ecosystem source
 commit with the package versions required by the applications, which
 `applications/hew.toml` and `apps/job_service/hew.toml` list. Set `HEW_BIN` to
 a matching compiler for local checks; `HEW_ECOSYSTEM_DIR` selects a local
