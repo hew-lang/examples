@@ -5,7 +5,6 @@
 import std.fs;
 import std.os;
 import std.path;
-import std.io.scanner;
 
 type Summary {
     lines: i64;
@@ -15,7 +14,7 @@ type Summary {
 fn summarize(input: string) -> Summary fails dyn Error {
     let text = fs.read(input)?;
     var summary = Summary { lines: 0, longest: "" };
-    for line in scanner.lines(text) {
+    for line in text.lines() {
         summary.lines += 1;
         if line.len() > summary.longest.len() {
             summary.longest = line;

@@ -19,8 +19,6 @@
 //   (or "unreachable") from Ashby to three towns.
 // Tests: hew test tests/priority_queue_test.hew
 
-import std.iter;
-
 import std.sort;
 
 pub type MinHeap<T> {
@@ -248,7 +246,7 @@ fn main() {
     println("");
     println("Triage (urgency 1 first, then by arrival):");
     let arrivals = [("Avery", 3), ("Blake", 1), ("Casey", 2), ("Devon", 1), ("Emery", 3)];
-    for (place, patient) in iter.enumerate(triage_order(arrivals).iter()) {
+    for (place, patient) in triage_order(arrivals).iter().enumerate() {
         println(f"  {place + 1}. {patient}");
     }
     println("");

@@ -8,12 +8,10 @@
 // Hew features: a record wrapping a row-major `Vec<bool>` built with a
 //   repeat literal, inherent methods, range slices, `impl Display`, the rules
 //   as one tuple `match`, and an endless `gen fn` of generations consumed
-//   with `iter.take` and `iter.enumerate`.
+//   with `take` and `enumerate`.
 // Run: hew run algorithms/game_of_life.hew
 // Output: the grid at a few chosen generations, with its population.
 // Tests: hew test tests/game_of_life_test.hew
-
-import std.iter;
 
 pub const WIDTH: i64 = 40;
 
@@ -118,7 +116,7 @@ fn r_pentomino() -> Grid {
 fn main() {
     println("=== Game of Life ===");
     let shown = [0, 1, 2, 10, 30, GENERATIONS];
-    for (generation, grid) in iter.enumerate(iter.take(evolve(r_pentomino()), GENERATIONS + 1)) {
+    for (generation, grid) in evolve(r_pentomino()).take(GENERATIONS + 1).enumerate() {
         if shown.contains(generation) {
             println("");
             println(f"Generation {generation}, population {grid.population()}");

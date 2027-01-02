@@ -33,6 +33,8 @@ import std.net.http.server as http;
 
 import std.net.http.router;
 
+import std.net.mime;
+
 import std.os;
 
 pub enum Endpoint {
@@ -44,16 +46,16 @@ pub enum Endpoint {
 
 pub type Reply {
     status: i64;
-    content_type: string;
+    content_type: mime.ContentType;
     body: string;
 }
 
 fn text(status: i64, body: string) -> Reply {
-    Reply { status, content_type: "text/plain; charset=utf-8", body }
+    Reply { status, content_type: .Text, body }
 }
 
 fn json(status: i64, body: string) -> Reply {
-    Reply { status, content_type: "application/json", body }
+    Reply { status, content_type: .Json, body }
 }
 
 pub fn route_table() -> router.Router<Endpoint> {
@@ -87,7 +89,7 @@ pub fn route(table: router.Router<Endpoint>, method: string, path: string, body:
 
 fn read_body(req: http.Request, method: string) -> string fails net.NetError {
     match method {
-        "POST" => req.body("utf-8")?,
+        "POST" => req.body()?,
         _ => "",
     }
 }
@@ -110,7 +112,7 @@ fn main() fails dyn Error {
             .Err(error) => text(400, f"400 Bad Request: {error}\n"),
         };
         println(f"  {method} {path} -> {reply.status}");
-        req.respond(reply.status, reply.content_type, reply.body) handle error {
+        req.respond(reply.status, reply.body, reply.content_type) handle error {
             println(f"  could not reply: {error}");
         };
     }

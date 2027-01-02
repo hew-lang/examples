@@ -5,8 +5,6 @@
 //
 // Run: hew test tests/prime_sieve_test.hew
 
-import std.iter;
-
 import "../algorithms/prime_sieve.hew";
 
 import "../algorithms/prime_gaps.hew";
@@ -39,6 +37,6 @@ fn sieve_excludes_its_limit() {
 #[test]
 fn sieve_agrees_with_the_prime_generator() {
     let sieved = primes_below(5000);
-    let streamed: Vec<i64> = iter.collect(iter.take(primes(), sieved.len()));
+    let streamed: Vec<i64> = primes().take(sieved.len()).collect();
     assert(sieved == streamed);
 }

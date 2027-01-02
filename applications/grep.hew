@@ -26,8 +26,6 @@ import std.fs;
 
 import std.io;
 
-import std.iter;
-
 import std.os;
 
 // What to look for, and how.
@@ -129,7 +127,7 @@ fn search(path: string, opts: Options, pattern: string) -> i64 fails fs.IoError 
         false => "",
     };
     var selected = 0;
-    for (index, line) in iter.enumerate(text.lines().iter()) {
+    for (index, line) in text.lines().iter().enumerate() {
         if opts.query.matches_pattern(line, pattern) {
             selected += 1;
             if !opts.count_only {

@@ -19,8 +19,6 @@
 //   build waves, then the cycle error once a cycle is added.
 // Tests: hew test tests/graph_search_test.hew
 
-import std.iter;
-
 import std.sort;
 
 // Each package maps to the packages it depends on. Every package named
@@ -168,7 +166,7 @@ fn cycle_among(graph: DepGraph, waiting: HashMap<string, i64>) -> Vec<string> {
 fn show_waves(graph: DepGraph) {
     match build_waves(graph) {
         .Ok(waves) => {
-            for (i, wave) in iter.enumerate(waves.iter()) {
+            for (i, wave) in waves.iter().enumerate() {
                 println(f"  wave {i + 1}: {wave.join(", ")}");
             }
         }

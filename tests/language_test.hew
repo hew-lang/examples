@@ -162,7 +162,7 @@ fn read_number(text: string) -> i64 fails ReadError {
 fn question_mark_converts_into_the_callers_error() {
     assert(read_number(" 12 ") == .Ok(12));
     match read_number("1x") {
-        .Err(e) => assert(f"{e}" == "not a number: invalid number literal: `1x`"),
+        .Err(e) => assert(f"{e}" == "not a number: Invalid: `1x` is not a number"),
         .Ok(n) => panic(f"parsed {n}"),
     }
 }

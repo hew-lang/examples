@@ -16,8 +16,6 @@
 //   remove that leave the original untouched, then a tree of strings.
 // Tests: hew test tests/binary_search_tree_test.hew
 
-import std.iter;
-
 import std.math;
 
 pub indirect enum Tree<T> {
@@ -104,7 +102,7 @@ impl<T: Ord + Clone> Tree<T> {
 
     // All keys, smallest first.
     package fn keys(self) -> Vec<T> {
-        iter.collect(in_order(self))
+        in_order(self).collect()
     }
 }
 

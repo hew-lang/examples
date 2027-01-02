@@ -13,7 +13,7 @@
 //
 // Hew features:
 //   - `conn.split()`: each half of a socket is owned by the copy that uses it
-//   - `stream.forward_io`: copy a stream to a sink, pass on the end of input
+//   - `stream.forward`: copy a stream to a sink, pass on the end of input
 //     and report a read failure
 //   - `scope`: a connection's two copies start and end together
 //   - `for conn in listener.incoming()`, which ends on a shutdown request
@@ -44,7 +44,7 @@ pub fn connect_any(upstreams: Vec<string>, first: i64) -> (string, net.Connectio
     var failures: Vec<string> = [];
     for offset in 0..upstreams.len() {
         let address = upstreams[(first + offset) % upstreams.len()];
-        match net.connect_timeout(address, CONNECT_TIMEOUT) {
+        match net.connect(address, timeout: CONNECT_TIMEOUT) {
             .Ok(connection) => return (address, connection),
             .Err(cause) => failures.push(f"{address}: {cause}"),
         }
@@ -53,7 +53,7 @@ pub fn connect_any(upstreams: Vec<string>, first: i64) -> (string, net.Connectio
 }
 
 fn copy(consume from: stream.Stream<Result<bytes, fs.IoError>>, consume to: stream.Sink<bytes>, direction: string) {
-    stream.forward_io(from, to) handle cause {
+    stream.forward(from, to) handle cause {
         println(f"  {direction}: {cause}");
     }
 }

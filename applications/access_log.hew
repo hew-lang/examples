@@ -41,7 +41,7 @@ import std.time.datetime;
 
 import std.vec;
 
-const VISIT_GAP_SECS: i64 = 30 * 60;
+const VISIT_GAP: duration = 30m;
 
 pub type Request {
     client: string;
@@ -100,7 +100,7 @@ impl<I: Iterator<Item = Request>> Iterator for Visits<I> {
             let started = Visit { client: request.client, start: request.at, end: request.at, requests: 1 };
             match previous {
                 .Some(visit) => {
-                    if datetime.diff_secs(request.at, visit.end) > VISIT_GAP_SECS {
+                    if request.at - visit.end > VISIT_GAP {
                         self.open.insert(request.client, started);
                         return .Some(visit);
                     }
@@ -110,7 +110,7 @@ impl<I: Iterator<Item = Request>> Iterator for Visits<I> {
             }
         }
         if self.remaining.is_empty() {
-            self.remaining = sort.sort_by(self.open.values(), |a: Visit, b: Visit| datetime.diff_secs(a.start, b.start) > 0);
+            self.remaining = sort.sort_by(self.open.values(), |a: Visit, b: Visit| a.start > b.start);
             self.open.clear();
         }
         if self.remaining.is_empty() { .None } else { .Some(self.remaining.pop()) }
@@ -125,7 +125,7 @@ pub trait Row {
 impl Row for Visit {
     fn cells(self) -> Vec<string> {
         let start = datetime.format(self.start, "%b %d %H:%M") handle cause { f"{cause}" };
-        let minutes = datetime.diff_secs(self.end, self.start) as f64 / 60.0;
+        let minutes = (self.end - self.start).secs() as f64 / 60.0;
         [self.client, start, f"{fmt.fixed(minutes, 1)} min", f"{self.requests} requests"]
     }
 }

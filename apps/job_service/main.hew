@@ -3,6 +3,8 @@
 import hew.db.sqlite;
 import hew.db.sql.{Param, CellValue, QueryResult};
 import std.encoding.json;
+
+import std.encoding.value;
 import std.encoding.utf8;
 import std.net;
 import std.net.http.codec;
@@ -180,16 +182,16 @@ actor Store {
     receive fn history(id: i64) -> string fails ServiceError {
         let _ = load(db, id)?;
         let rows = db.query_params("SELECT number,status,progress,result FROM attempts WHERE job_id=? ORDER BY number", [Param.Int(id)])?;
-        var history = json.array();
+        var history = value.array();
         for row in rows.rows {
-            var item = json.object();
-            item.set("number", json.from_int(integer(row.values[0]))).expect("object");
-            item.set("status", json.from_string(cell(row.values[1]))).expect("object");
-            item.set("progress", json.from_int(integer(row.values[2]))).expect("object");
-            item.set("result", json.from_string(cell(row.values[3]))).expect("object");
+            var item = value.object();
+            item.set("number", integer(row.values[0])).expect("object");
+            item.set("status", cell(row.values[1])).expect("object");
+            item.set("progress", integer(row.values[2])).expect("object");
+            item.set("result", cell(row.values[3])).expect("object");
             history.push(item).expect("array");
         }
-        history.stringify().expect("JSON history")
+        history.stringify(.Json).expect("JSON history")
     }
 
     receive fn retry(id: i64) -> Snapshot fails ServiceError {
@@ -394,12 +396,12 @@ fn lane(store: Store, worker: Worker) {
 }
 
 fn respond(connection: net.Connection, status: i64, body: string) {
-    let response = codec.response_json(status, body).expect("valid response status and JSON content type");
+    let response = codec.build_response(status, body, .Json).expect("valid response status and JSON content type");
     let _ = connection.send(response.to_bytes());
 }
 
 fn serve(connection: net.Connection, table: router.Router<Endpoint>, store: Store) {
-    var raw = bytes.new();
+    var reader = codec.request_reader();
     loop {
         let chunk = match connection.recv() {
             .Ok(.Some(data)) => data,
@@ -409,17 +411,11 @@ fn serve(connection: net.Connection, table: router.Router<Endpoint>, store: Stor
                 return;
             }
         };
-        raw.append(chunk);
-        if raw.len() > 131072 {
-            respond(connection, 413, json.encode("request too large"));
-            return;
-        }
-        let text = utf8.decode_lossy(raw);
-        if codec.over_limit(text) || codec.request_complete(text) {
+        if reader.push(chunk) {
             break;
         }
     }
-    let parsed = codec.parse_request(utf8.decode_lossy(raw)) handle error {
+    let parsed = reader.parse() handle error {
         respond(connection, error.status(), json.encode("invalid HTTP request"));
         return;
     };

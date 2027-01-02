@@ -27,8 +27,6 @@
 //   `diff` style (`-` removed, `+` added).
 // Tests: hew test tests/edit_distance_test.hew
 
-import std.iter;
-
 import std.math;
 
 // One step of an edit script that turns `a` into `b`.
@@ -72,7 +70,7 @@ pub fn levenshtein<T: Eq>(a: Vec<T>, b: Vec<T>) -> i64 {
 }
 
 pub fn edit_distance(a: string, b: string) -> i64 {
-    levenshtein(iter.collect(a.iter()), iter.collect(b.iter()))
+    levenshtein(a.iter().collect(), b.iter().collect())
 }
 
 // One cheapest way to turn `a` into `b`. Where several edits tie, a match or
@@ -200,7 +198,7 @@ fn diff_line(edit: Edit<string>) -> string {
 fn main() {
     println("Edit distance");
     for (a, b) in [("kitten", "sitting"), ("flaw", "lawn"), ("café", "coffee")] {
-        let script = edit_script(iter.collect(a.iter()), iter.collect(b.iter()));
+        let script = edit_script(a.iter().collect(), b.iter().collect());
         println(f"  {a} → {b}: {edit_distance(a, b)} edits, {marked_up(script)}");
     }
     println("");

@@ -1,8 +1,6 @@
 // generators_test.hew — Tests for language/generators.hew, imported directly.
 //
 // Run: hew test tests/generators_test.hew
-import std.iter;
-
 import "../language/generators.hew";
 
 #[test]
@@ -25,8 +23,8 @@ fn a_generator_drives_a_for_loop() {
 
 #[test]
 fn take_bounds_an_infinite_generator() {
-    assert(iter.take(fibonacci(), 7).collect() == [0, 1, 1, 2, 3, 5, 8]);
-    assert(iter.take(primes(), 5).collect() == [2, 3, 5, 7, 11]);
+    assert(fibonacci().take(7).collect() == [0, 1, 1, 2, 3, 5, 8]);
+    assert(primes().take(5).collect() == [2, 3, 5, 7, 11]);
 }
 
 #[test]
