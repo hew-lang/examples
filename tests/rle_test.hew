@@ -2,13 +2,11 @@
 //
 // Run: hew test tests/rle_test.hew
 
-import std.iter;
-
 import "../algorithms/rle.hew";
 
 #[test]
 fn runs_group_repeated_symbols() {
-    let got: Vec<Run> = iter.collect(runs("aaabcc"));
+    let got: Vec<Run> = runs("aaabcc").collect();
     assert(got == [Run { symbol: 'a', length: 3 }, Run { symbol: 'b', length: 1 }, Run { symbol: 'c', length: 2 }]);
 }
 
@@ -48,7 +46,7 @@ fn decode_rejects_trailing_length() {
 fn round_trip_restores_text(text: string) {
     match encode(text) {
         .Ok(encoded) => assert(decode(encoded) == .Ok(text)),
-        .Err(.DigitInText(_)) => assert(iter.any(text.iter(), |c: char| c.is_digit())),
+        .Err(.DigitInText(_)) => assert(text.iter().any(|c| c.is_digit())),
         .Err(_) => assert(false),
     }
 }

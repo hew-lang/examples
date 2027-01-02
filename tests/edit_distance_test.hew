@@ -5,14 +5,12 @@
 //
 // Run: hew test tests/edit_distance_test.hew
 
-import std.iter;
-
 import std.math;
 
 import "../algorithms/edit_distance.hew";
 
 fn chars(text: string) -> Vec<char> {
-    iter.collect(text.iter())
+    text.iter().collect()
 }
 
 // The sequence an edit script starts from: everything it keeps, replaces or

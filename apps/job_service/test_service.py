@@ -315,11 +315,11 @@ def verify(binary):
             failed = submit([step("fail")])
             assert "Exited(7)" in terminal(failed, "Failed")["result"]
             limited = submit([step("large")], budget=8)
-            assert "output limit" in terminal(limited, "Failed")["result"]
+            assert "OutputLimitExceeded" in terminal(limited, "Failed")["result"]
             timeout_marker, timeout_release, timeout_effects = (root / name for name in ("timeout.pid", "timeout-release", "timeout-effects"))
             timed = submit([step("gate", timeout_marker, timeout_release, timeout_effects)], timeout=500)
             eventually("timeout child starts", timeout_marker.exists)
-            assert "timed out" in terminal(timed, "Failed")["result"]
+            assert "TimedOut" in terminal(timed, "Failed")["result"]
             assert not alive(int(timeout_marker.read_text())), "timeout must reap its child"
 
             recover_delivery()

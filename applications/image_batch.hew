@@ -24,10 +24,9 @@
 import hew.image.magick;
 
 import std.encoding.csv;
+import std.fs;
 
 import std.io;
-
-import std.iter;
 
 import std.os;
 
@@ -110,13 +109,17 @@ fn main() -> i32 {
         let _ = io.write_err("usage: image_batch <jobs.csv>\n  jobs.csv columns: input,output,width,height\n");
         return 2;
     };
-    let table = csv.parse_file(jobs_file) handle e {
+    let text = fs.read(jobs_file) handle e {
+        let _ = io.write_err(f"image_batch: {jobs_file}: {e}\n");
+        return 1;
+    };
+    let table = csv.parse(text) handle e {
         let _ = io.write_err(f"image_batch: {jobs_file}: {e}\n");
         return 1;
     };
     var converted = 0;
     var failed = 0;
-    for (i, row) in iter.enumerate(table.data.iter()) {
+    for (i, row) in table.data.iter().enumerate() {
         let line = i + 2; // line 1 is the header
         match run_row(row) {
             .Ok(job) => {

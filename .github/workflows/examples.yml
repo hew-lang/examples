@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  HEW_RELEASE: v0.15.1
+  HEW_RELEASE: v0.16.0
 
 jobs:
   check:
@@ -29,16 +29,21 @@ jobs:
           fi
       # Workspace installation builds the packages' native crates.
       - uses: dtolnay/rust-toolchain@stable
+      # Until v0.16.0 is public, take its SDK from the release branch's build.
+      - name: Download the Hew SDK from its release run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: hew-v0.16.0-linux-x86_64
+          path: ${{ runner.temp }}/hew-sdk
+          repository: hew-lang/hew
+          run-id: 53343936051
+          github-token: ${{ github.token }}
       - name: Install the released Hew compiler
         run: |
           set -euo pipefail
           archive="hew-$HEW_RELEASE-linux-x86_64.tar.gz"
           cd "$RUNNER_TEMP"
-          release_url="https://github.com/hew-lang/hew/releases/download/$HEW_RELEASE"
-          curl --fail --location --retry 3 "$release_url/$archive" -o "$archive"
-          curl --fail --location --retry 3 "$release_url/hew-$HEW_RELEASE-checksums.txt" \
-            -o "hew-$HEW_RELEASE-checksums.txt"
-          sha256sum --check --ignore-missing "hew-$HEW_RELEASE-checksums.txt"
+          mv "hew-sdk/$archive" .
           tar -xzf "$archive"
           hew_bin="$RUNNER_TEMP/hew-$HEW_RELEASE-linux-x86_64/bin/hew"
           test "$("$hew_bin" --version)" = "hew ${HEW_RELEASE#v}"

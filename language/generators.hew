@@ -13,8 +13,6 @@
 //   - `receive gen fn`: an actor streaming values to its caller
 // Run:    hew run language/generators.hew
 // Tests:  hew test tests/generators_test.hew
-import std.iter;
-
 import std.string;
 
 // A finite generator with a parameter.
@@ -102,11 +100,11 @@ fn main() {
     println(f"manual next: {g.next():?} {g.next():?} {g.next():?} {g.next():?}");
 
     // Adaptors wrap the infinite generator; nothing runs until `collect`.
-    let first_ten = iter.take(fibonacci(), 10).collect();
+    let first_ten = fibonacci().take(10).collect();
     println(f"first 10 fibonacci: {first_ten:?}");
-    let even_fibs = iter.take(iter.filter(fibonacci(), |n: i64| n % 2 == 0), 5).collect();
+    let even_fibs = fibonacci().filter(|n| n % 2 == 0).take(5).collect();
     println(f"first 5 even fibonacci: {even_fibs:?}");
-    let first_primes = iter.take(primes(), 10).collect();
+    let first_primes = primes().take(10).collect();
     println(f"first 10 primes: {first_primes:?}");
 
     // An inline generator block.

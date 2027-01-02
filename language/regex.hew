@@ -47,10 +47,10 @@ fn main() {
     println("");
     println("Capture groups:");
     let request = regex.new("(?P<method>[A-Z]+) (?P<path>/[a-z]*) (?P<code>[0-9]{3})").expect("valid example pattern");
-    if let .Some(path) = request.capture_named(log, "path") {
+    if let .Some(path) = request.capture(log, "path") {
         println(f"  first path: {path}");
     }
-    let rows = request.find_all_submatch(log);
+    let rows = request.captures(log);
     for i in 0..rows.len() {
         let method = rows.group(i, 1) ?? "?";
         let path = rows.group(i, 2) ?? "?";

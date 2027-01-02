@@ -25,7 +25,7 @@ fn a_path_parameter_is_percent_decoded() {
 #[test]
 fn health_reports_the_request_count_as_json() {
     let reply = route(route_table(), "GET", "/health", "", 3);
-    assert(reply.content_type == "application/json");
+    assert(reply.content_type == .Json);
     assert(reply.body == "{\"status\": \"ok\", \"requests\": 3}");
 }
 

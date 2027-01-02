@@ -161,7 +161,7 @@ pub fn product_page(backends: Backends, product: string) -> Page fails GatewayEr
 }
 
 fn respond(consume req: http.Request, status: i64, body: string) {
-    req.respond_json(status, body) handle cause {
+    req.respond(status, body, .Json) handle cause {
         println(f"  could not reply: {cause}");
     };
 }
@@ -200,7 +200,7 @@ fn demo_answer(consume req: http.Request) {
     let (delay, status, body) = demo_reply(req.path());
     sleep(delay);
     // The gateway has hung up on a reply that is this late.
-    let _ = req.respond_json(status, body);
+    let _ = req.respond(status, body, .Json);
 }
 
 fn demo_serve(consume server: http.Server) {

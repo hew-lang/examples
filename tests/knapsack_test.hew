@@ -5,8 +5,6 @@
 //
 // Run: hew test tests/knapsack_test.hew
 
-import std.iter;
-
 import std.math;
 
 import "../algorithms/knapsack.hew";
@@ -127,7 +125,7 @@ fn make_change_reports_amounts_it_cannot_make() {
 fn make_change_always_sums_to_the_amount() {
     for amount in 0..60 {
         let change = make_change([1, 4, 6, 9], amount).expect("a 1 coin makes every amount");
-        assert(iter.sum(change.iter()) == amount);
+        assert(change.iter().sum() == amount);
     }
 }
 

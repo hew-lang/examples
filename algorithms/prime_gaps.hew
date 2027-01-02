@@ -13,8 +13,6 @@
 // Run: hew run algorithms/prime_gaps.hew
 // Tests: hew test tests/prime_gaps_test.hew
 
-import std.iter;
-
 pub type Gap {
     low: i64;
     high: i64;
@@ -80,12 +78,12 @@ pub gen fn records<I: Iterator<Item = Gap>>(consume stream: I) -> Gap {
 }
 
 fn main() {
-    println(f"First ten primes: {iter.collect(iter.take(primes(), 10)):?}");
+    println(f"First ten primes: {primes().take(10).collect():?}");
     println("First eight twin primes:");
-    for twin in iter.take(iter.filter(gaps(primes()), |g: Gap| g.width() == 2), 8) {
+    for twin in gaps(primes()).filter(|g| g.width() == 2).take(8) {
         println(f"  ({twin.low}, {twin.high})");
     }
-    let wide = iter.find(gaps(primes()), |g: Gap| g.width() >= 50).expect("the primes never run out");
+    let wide = gaps(primes()).find(|g| g.width() >= 50).expect("the primes never run out");
     println(f"First gap of 50 or more: {wide.low} -> {wide.high}");
     println("Record gaps below 10000:");
     var widths: Vec<i64> = [];

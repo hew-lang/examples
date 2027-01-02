@@ -45,14 +45,20 @@ fn show(label: string, response: client.Response) fails client.HttpError {
 
 // The body at `url`, preserving the URL and HTTP failure together.
 fn fetch(url: string) -> string fails ClientError {
-    client.get_string(url) handle cause {
+    let response = client.get(url) handle cause {
+        return error .Unreachable { url, cause };
+    };
+    response.body() handle cause {
         return error .Unreachable { url, cause };
     }
 }
 
 // The reply to posting `body` as plain text to `url`.
 fn post(url: string, body: string) -> string fails ClientError {
-    client.post_string(url, "text/plain", body) handle cause {
+    let response = client.post(url, body, .Text) handle cause {
+        return error .Unreachable { url, cause };
+    };
+    response.body() handle cause {
         return error .Unreachable { url, cause };
     }
 }

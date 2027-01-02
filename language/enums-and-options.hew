@@ -12,8 +12,6 @@
 //     `.and_then`, `.ok_or` and `?`
 // Run:    hew run language/enums-and-options.hew
 // Tests:  hew test tests/enums_and_options_test.hew
-import std.iter;
-
 import std.math;
 
 pub enum Shape {
@@ -72,7 +70,7 @@ pub fn freshest(items: Vec<Tagged<string>>) -> Option<string> {
 
 // Option: the index of the first even number, if there is one.
 pub fn first_even_index(values: Vec<i64>) -> Option<i64> {
-    for (i, v) in iter.enumerate(values.iter()) {
+    for (i, v) in values.iter().enumerate() {
         if v % 2 == 0 {
             return .Some(i);
         }

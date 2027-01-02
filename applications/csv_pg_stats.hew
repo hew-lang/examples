@@ -33,6 +33,8 @@ import std.encoding.csv;
 
 import std.encoding.utf8;
 
+import std.fs;
+
 import std.io;
 
 import std.os;
@@ -45,6 +47,7 @@ const HEADER_ROW: string = "<tr><th>Column</th><th>Type</th><th>Count</th><th>Mi
 
 enum ReportError {
     Csv(csv.CsvError);
+    File(fs.IoError);
     Database(string);
     NoReply;
     Stats(stats.StatsError);
@@ -54,6 +57,7 @@ impl Display for ReportError {
     fn fmt(self) -> string {
         match self {
             .Csv(e) => f"could not read the CSV file: {e}",
+            .File(e) => f"could not read the CSV file: {e}",
             .Database(message) => f"PostgreSQL: {message}",
             .NoReply => "the PostgreSQL actor stopped before replying",
             .Stats(e) => f"statistics: {stats.error_message(e)}",
@@ -155,7 +159,7 @@ fn report_page(path: string, row_count: i64, columns: Vec<ColumnReport>) -> stri
 }
 
 fn run(path: string, db: postgres.Conn) fails ReportError {
-    let table = csv.parse_file(path)?;
+    let table = csv.parse(fs.read(path)?)?;
     load_table(db, table.hdrs, table.data)?;
     var columns: Vec<ColumnReport> = [];
     for name in table.hdrs {

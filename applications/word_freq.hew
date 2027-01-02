@@ -18,8 +18,6 @@
 // Tests:  hew test tests/word_freq_test.hew
 import std.fs;
 
-import std.iter;
-
 import std.os;
 
 import std.sort;
@@ -88,7 +86,7 @@ fn main() fails dyn Error {
     let result = tally(text);
     println(f"{result.total} words, {result.ranked.len()} distinct after skipping common words");
     println("");
-    for (word, n) in iter.take(result.ranked.iter(), TOP) {
+    for (word, n) in result.ranked.iter().take(TOP) {
         println(f"{word.pad_right(12, ' ')} {f"{n}".pad_left(2, ' ')} {"#".repeat(n)}");
     }
 }

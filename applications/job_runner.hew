@@ -28,8 +28,6 @@
 // Output: each round's failures, then every job's result; the runtime also
 //         reports each worker crash on stderr
 // Tests:  hew test tests/job_runner_test.hew
-import std.iter;
-
 import std.string;
 
 pub const MAX_ATTEMPTS: i64 = 3;
@@ -181,7 +179,7 @@ fn main() {
             calls.push(fork workers[k].run(work[batch[k].job], batch[k].attempt));
         }
         let replies = await calls;
-        for (k, d) in iter.enumerate(batch.iter()) {
+        for (k, d) in batch.iter().enumerate() {
             jobs[d.job] = decide(d.attempt, replies[k]);
             if let .Err(e) = replies[k] {
                 let next = match jobs[d.job] {
@@ -194,7 +192,7 @@ fn main() {
     }
     println("");
     println("Results:");
-    for (i, job) in iter.enumerate(jobs.iter()) {
+    for (i, job) in jobs.iter().enumerate() {
         let name = work[i].name.pad_right(11, ' ');
         match job {
             .Done { value, attempts } => println(f"  {name} done    total {value} after {attempts} attempt(s)"),
